@@ -216,6 +216,68 @@ def _slot_value(slot: Any) -> Any:
         return str(raw)
 
 
+_ATOMIC_TYPES = (
+    # bacpypes3 class name -> schedule value type
+    ("Real", "real"), ("Double", "real"), ("Enumerated", "enumerated"), ("Boolean", "boolean"),
+    ("Unsigned", "unsigned"), ("Integer", "signed"), ("Null", "null"), ("CharacterString", "text"),
+)
+
+
+def _atomic_json(raw: Any) -> dict:
+    """A schedule value (AnyAtomic or a primitive) -> {"type", "value"}."""
+    if raw is None:
+        return {"type": "null", "value": None}
+    inner = raw.get_value() if hasattr(raw, "get_value") else raw
+    names = [c.__name__ for c in type(inner).__mro__]
+    for cls, kind in _ATOMIC_TYPES:
+        if cls in names:
+            if kind == "null":
+                return {"type": "null", "value": None}
+            if kind == "real":
+                return {"type": kind, "value": float(f"{float(inner):.7g}")}
+            if kind == "boolean":
+                return {"type": kind, "value": bool(inner)}
+            if kind == "text":
+                return {"type": kind, "value": str(inner)}
+            return {"type": kind, "value": int(inner)}
+    return {"type": "text", "value": str(inner)}
+
+
+def _atomic_wire(entry: dict) -> Any:
+    """{"type", "value"} -> the bacpypes3 primitive written into a schedule."""
+    from bacpypes3.primitivedata import Boolean, Enumerated, Integer, Null, Real, Unsigned
+
+    kind, value = entry.get("type"), entry.get("value")
+    if kind == "null" or value is None:
+        return Null(())
+    if kind == "real":
+        return Real(float(value))
+    if kind == "enumerated":
+        return Enumerated(int(value))
+    if kind == "boolean":
+        return Boolean(bool(value))
+    if kind == "unsigned":
+        return Unsigned(int(value))
+    if kind == "signed":
+        return Integer(int(value))
+    raise BacnetError("unsupported", f"Schedule values of type {kind!r} cannot be written.")
+
+
+def _time_text(t: Any) -> str:
+    """bacpypes3 Time -> 'HH:MM' or 'HH:MM:SS'."""
+    try:
+        h, m, s, _hs = (int(x) for x in tuple(t))
+    except (TypeError, ValueError):
+        text = str(t)
+        h, m, s = (int(x) for x in text.split(".")[0].split(":"))
+    return f"{h:02d}:{m:02d}" + (f":{s:02d}" if s else "")
+
+
+def _time_wire(text: str) -> str:
+    parts = [int(p) for p in str(text).split(":")] + [0, 0]
+    return f"{parts[0]:02d}:{parts[1]:02d}:{parts[2]:02d}"
+
+
 def _stamp(dt: Any) -> tuple | None:
     """BACnet DateTime -> (year, month, day, hour, minute, second, hundredths), None if not a real time."""
     try:
@@ -580,6 +642,124 @@ class BacnetClient:
                 raise
             return None
         return _py_value(object_type, raw)[0]
+
+    async def read_event_state(self, object_type: str, instance: int) -> str | None:
+        """The object's event-state (normal, offnormal, high-limit, fault ...), None if unreadable."""
+        try:
+            raw = await self._call(
+                self._app.read_property(self._addr, self._oid(object_type, instance), "event-state"),
+                f"read the event state of {short_id(object_type, instance)}",
+            )
+        except BacnetError as exc:
+            if exc.kind == "timeout":
+                raise
+            return None
+        return str(raw) if raw is not None else None
+
+    # ------------------------------------------------------------ schedules
+    async def _read_prop(self, oid, prop: str, what: str, index: int | None = None):
+        if index is None:
+            return await self._call(self._app.read_property(self._addr, oid, prop), what)
+        return await self._call(self._app.read_property(self._addr, oid, prop, index), what)
+
+    async def read_weekly(self, instance: int) -> list[list[dict]]:
+        """weekly-schedule as 7 lists of {time, type, value}, Monday first.
+
+        Read whole first; a station that cannot fit it in one unsegmented reply is
+        asked one day at a time (array index 1-7).
+        """
+        oid = self._oid("schedule", instance)
+        what = f"read the weekly schedule of schedule:{instance}"
+        try:
+            raw = await self._read_prop(oid, "weekly-schedule", what)
+            days = list(raw)
+        except BacnetError as exc:
+            if exc.kind in ("timeout", "unknown_property", "unknown_object"):
+                raise
+            days = [await self._read_prop(oid, "weekly-schedule", what, i) for i in range(1, 8)]
+        if len(days) != 7:
+            raise BacnetError("bad_schedule", f"schedule:{instance} returned {len(days)} days instead of 7.")
+        return [[{"time": _time_text(tv.time), **_atomic_json(tv.value)} for tv in (d.daySchedule or [])] for d in days]
+
+    async def read_schedule(self, instance: int) -> dict:
+        """Name, description, present value, default, weekly part and what it controls."""
+        oid = self._oid("schedule", instance)
+        tag = f"schedule:{instance}"
+        out: dict[str, Any] = {"instance": instance}
+        out["name"] = str(await self._read_prop(oid, "object-name", f"read the name of {tag}"))
+        for prop, key in (("description", "description"), ("present-value", "present_value"),
+                          ("schedule-default", "schedule_default"), ("exception-schedule", "exceptions"),
+                          ("list-of-object-property-references", "refs")):
+            try:
+                raw = await self._read_prop(oid, prop, f"read {prop} of {tag}")
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    raise
+                out[key] = None
+                continue
+            if key == "description":
+                out[key] = str(raw or "")
+            elif key in ("present_value", "schedule_default"):
+                out[key] = _atomic_json(raw)
+            elif key == "exceptions":
+                out[key] = len(list(raw or []))
+            else:
+                refs = []
+                for r in list(raw or []):
+                    try:
+                        o = r.objectIdentifier
+                        refs.append(f"{o[0]}:{int(o[1])}")
+                    except Exception:  # noqa: BLE001 - odd reference shapes are skipped, not fatal
+                        continue
+                out[key] = refs
+        out["weekly"] = await self.read_weekly(instance)
+        return out
+
+    async def write_weekly_day(self, instance: int, day: int, entries: list[dict]) -> None:
+        """Replace one day (0 = Monday) of weekly-schedule, writing the other six back exactly as read."""
+        from bacpypes3.basetypes import DailySchedule, TimeValue
+        from bacpypes3.constructeddata import ArrayOf
+        from bacpypes3.primitivedata import Time
+
+        if not 0 <= day <= 6:
+            raise BacnetError("bad_schedule", "Day must be 0 (Monday) to 6 (Sunday).")
+        oid = self._oid("schedule", instance)
+        what = f"write the weekly schedule of schedule:{instance}"
+        try:
+            days = list(await self._read_prop(oid, "weekly-schedule", what))
+        except BacnetError as exc:
+            if exc.kind in ("timeout", "unknown_property", "unknown_object"):
+                raise
+            days = [await self._read_prop(oid, "weekly-schedule", what, i) for i in range(1, 8)]
+        if len(days) != 7:
+            raise BacnetError("bad_schedule", f"schedule:{instance} returned {len(days)} days instead of 7.")
+        days[day] = DailySchedule(daySchedule=[TimeValue(time=Time(_time_wire(e["time"])), value=_atomic_wire(e))
+                                               for e in entries])
+        result = await self._call(
+            self._app.write_property(self._addr, oid, "weekly-schedule", ArrayOf(DailySchedule)(days)), what)
+        if result is not None:
+            raise _classify(Exception(str(result)), what)
+
+    async def write_weekly(self, instance: int, weekly: list[list[dict]]) -> None:
+        """Write the whole weekly-schedule (7 days, Monday first)."""
+        from bacpypes3.basetypes import DailySchedule, TimeValue
+        from bacpypes3.constructeddata import ArrayOf
+        from bacpypes3.primitivedata import Time
+
+        if len(weekly) != 7:
+            raise BacnetError("bad_schedule", "A weekly schedule needs exactly 7 days.")
+        days = []
+        for day in weekly:
+            entries = [TimeValue(time=Time(_time_wire(e["time"])), value=_atomic_wire(e)) for e in day]
+            days.append(DailySchedule(daySchedule=entries))
+        what = f"write the weekly schedule of schedule:{instance}"
+        result = await self._call(
+            self._app.write_property(self._addr, self._oid("schedule", instance), "weekly-schedule",
+                                     ArrayOf(DailySchedule)(days)),
+            what,
+        )
+        if result is not None:
+            raise _classify(Exception(str(result)), what)
 
     # ------------------------------------------------------- station history
     async def trend_logs(self) -> list[int]:

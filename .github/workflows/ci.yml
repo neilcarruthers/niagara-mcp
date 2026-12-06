@@ -26,7 +26,12 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Offline checks
-        run: python tests/unit_checks.py
+        run: |
+          python tests/unit_checks.py
+          python tests/test_stations_schedules.py
+          python tests/test_fdd.py
+          python tests/test_cx.py
+          python tests/test_s223.py
 
   simulator:
     runs-on: ubuntu-latest
@@ -41,3 +46,24 @@ jobs:
       - name: End-to-end against the simulated JACE
         run: python tests/e2e_sim.py
         timeout-minutes: 10
+      - name: Multi-station features (alarms, schedules, faults, commissioning, reports)
+        run: python tests/e2e_features.py
+        timeout-minutes: 10
+
+  s223-validation:
+    runs-on: ubuntu-latest
+    needs: checks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch the ASHRAE 223P ontology
+        run: python s223.py fetch
+      - name: 223P export validates against the ontology
+        run: python tests/test_s223.py
+        env:
+          NIAGARA_MCP_223P_ONTOLOGY: ontology/223p.ttl
+        timeout-minutes: 20

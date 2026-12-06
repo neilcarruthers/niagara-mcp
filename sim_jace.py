@@ -10,6 +10,14 @@ It serves health AVs, the two MCP test points, one AHU, two VAVs and a boiler
 with a pump. Values drift so history and deadbands have something to record.
 It also exports four station histories as Trend Log objects, the way a Niagara
 Export Table does, so history copying can be tried too.
+
+    --extras    also serve a rooftop unit with planted faults (stuck sensor, heating
+                and cooling together, fan that never proves, short-cycling
+                compressor, out-of-range sensor), points in alarm, an exhaust fan
+                whose status follows its command (for commissioning tests) and
+                three BACnet Schedule objects
+    --generic   be a plain BACnet controller instead of a JACE: one VAV box, no
+                health points and no histories (for multi-station tests)
 """
 
 from __future__ import annotations
@@ -66,6 +74,41 @@ POINTS = [
     ("HWP1_Sts", "BI", 3, None, 1, "Hot water pump status", False, 0.0),
     # spare
     ("Spare_AI_3", "AI", 30, "noUnits", 0.0, "Spare", False, 0.0),
+]
+
+
+# --extras: equipment with planted faults, alarms and a fan that proves (commissioning).
+EXTRA_POINTS = [
+    ("RTU2_SAT", "AI", 40, "degreesCelsius", 18.0, "Supply air temperature", False, 0.0),  # stuck: never changes
+    ("RTU2_SAT_SP", "AV", 50, "degreesCelsius", 13.0, "Supply air temperature setpoint", True, 0.0),
+    ("RTU2_HW_Vlv", "AO", 20, "percent", 45.0, "Heating valve", True, 0.0),
+    ("RTU2_CHW_Vlv", "AO", 21, "percent", 40.0, "Cooling valve", True, 0.0),  # open with the heating valve
+    ("RTU2_SF_Cmd", "BO", 10, None, 1, "Supply fan start/stop", True, 0.0),
+    ("RTU2_SF_Sts", "BI", 10, None, 0, "Supply fan status", False, 0.0),     # never proves
+    ("RTU2_Comp_Sts", "BI", 11, None, 0, "Compressor status", False, 0.0),   # short-cycles
+    ("RTU2_Filter_DP", "AI", 41, "pascals", 310.0, "Filter differential pressure", False, 1.0),  # in alarm
+    ("RTU2_OAT", "AI", 42, "degreesCelsius", 250.0, "Outside air temperature", False, 0.0),  # out of range
+    ("RTU2_ZNT", "AI", 43, "degreesCelsius", 22.0, "Zone temperature", False, 0.1),  # alarm that clears
+    ("EF1_Cmd", "BO", 12, None, 0, "Exhaust fan start/stop", True, 0.0),
+    ("EF1_Sts", "BI", 12, None, 0, "Exhaust fan status", False, 0.0),        # follows EF1_Cmd after 2 s
+]
+ALARM_ALWAYS = {"RTU2_Filter_DP"}
+ALARM_WINDOW = {"RTU2_ZNT": (8.0, 30.0)}  # in alarm from 8 s to 30 s after start
+FAULT_ALWAYS = {"RTU2_OAT"}
+
+# (instance, name, values: (type, on, off), weekday on/off times, description)
+SCHEDULES = [
+    (1, "Occ_Sched_AHU1", ("enumerated", 1, 0), ("07:00", "18:00"), "AHU-1 occupancy"),
+    (2, "Occ_Sched_Lobby", ("enumerated", 1, 0), ("06:00", "22:00"), "Lobby lighting occupancy"),
+    (3, "ZN_SP_Sched", ("real", 21.0, 18.0), ("07:30", "17:30"), "Zone setpoint schedule"),
+]
+
+# --generic: a plain BACnet VAV controller
+GENERIC_POINTS = [
+    ("VAV3_ZNT", "AI", 1, "degreesCelsius", 22.8, "Zone temperature", False, 0.15),
+    ("VAV3_ZNT_SP", "AV", 1, "degreesCelsius", 22.0, "Zone temperature setpoint", True, 0.0),
+    ("VAV3_Flow", "AI", 2, "litersPerSecond", 140.0, "Airflow", False, 6.0),
+    ("VAV3_Dmpr", "AO", 1, "percent", 35.0, "Damper position command", True, 2.0),
 ]
 
 
@@ -194,7 +237,33 @@ def install_histories(app, tz, store: dict) -> dict:
     return objects
 
 
-def build_objects():
+def build_schedules(app) -> list:
+    """BACnet Schedule objects (weekdays on/off, weekends empty) that write to nothing."""
+    from bacpypes3.basetypes import DailySchedule, DateRange, TimeValue
+    from bacpypes3.local.schedule import ScheduleObject
+    from bacpypes3.primitivedata import Date, Enumerated, Real, Time
+
+    out = []
+    for inst, name, (kind, on, off), (t_on, t_off), desc in SCHEDULES:
+        def wire(v, kind=kind):
+            return Real(v) if kind == "real" else Enumerated(v)
+
+        weekday = DailySchedule(daySchedule=[TimeValue(time=Time(f"{t_on}:00"), value=wire(on)),
+                                             TimeValue(time=Time(f"{t_off}:00"), value=wire(off))])
+        weekly = [weekday] * 5 + [DailySchedule(daySchedule=[]), DailySchedule(daySchedule=[])]
+        obj = ScheduleObject(
+            objectIdentifier=("schedule", inst), objectName=name, description=desc,
+            presentValue=wire(off), scheduleDefault=wire(off),
+            effectivePeriod=DateRange(startDate=Date((255, 255, 255, 255)), endDate=Date((255, 255, 255, 255))),
+            weeklySchedule=weekly, listOfObjectPropertyReferences=[], priorityForWriting=16,
+            statusFlags=[0, 0, 0, 0], reliability="noFaultDetected", outOfService=False,
+        )
+        app.add_object(obj)
+        out.append(obj)
+    return out
+
+
+def build_objects(points=None):
     from bacpypes3.basetypes import EngineeringUnits
     from bacpypes3.local.analog import AnalogInputObject, AnalogOutputObject, AnalogValueObject
     from bacpypes3.local.binary import BinaryInputObject, BinaryOutputObject, BinaryValueObject
@@ -214,7 +283,7 @@ def build_objects():
         "BI": "binaryInput", "BO": "binaryOutput", "BV": "binaryValue",
     }
     objects = []
-    for name, typ, inst, units, start, desc, commandable, drift in POINTS:
+    for name, typ, inst, units, start, desc, commandable, drift in (points or POINTS):
         analog = typ.startswith("A")
         pv = float(start) if analog else ("active" if start else "inactive")
         kwargs = dict(
@@ -246,28 +315,55 @@ async def main() -> None:
     ap.add_argument("--instance", type=int, default=1001)
     ap.add_argument("--tz", default="America/Edmonton", help="the simulated station's time zone")
     ap.add_argument("--no-histories", action="store_true", help="export no Trend Log objects")
+    ap.add_argument("--extras", action="store_true", help="add faults, alarms, a proving fan and schedules")
+    ap.add_argument("--generic", action="store_true", help="a plain BACnet VAV controller, not a JACE")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
     import BAC0
 
     BAC0.log_level("silence" if args.quiet else "error", log_this=False)
-    bacnet = BAC0.start(ip=args.ip, port=args.port, deviceId=args.instance, localObjName="SimJACE", ping=False)
+    bacnet = BAC0.start(ip=args.ip, port=args.port, deviceId=args.instance,
+                        localObjName="SimVAV" if args.generic else "SimJACE", ping=False)
     app = bacnet.this_application.app
-    objects = build_objects()
+    if args.generic:
+        points = GENERIC_POINTS
+    else:
+        points = POINTS + (EXTRA_POINTS if args.extras else [])
+    objects = build_objects(points)
     for obj, *_ in objects:
         app.add_object(obj)
+    schedules = build_schedules(app) if args.extras and not args.generic else []
+    by_name = {obj.objectName: obj for obj, *_ in objects}
     store: dict = {}
     logs: dict = {}
-    if not args.no_histories:
+    if not args.no_histories and not args.generic:
         from zoneinfo import ZoneInfo
 
         store = build_histories(time.time())
         logs = install_histories(app, ZoneInfo(args.tz), store)
-    print(f"Simulated JACE up: {args.ip.split('/')[0]}:{args.port}, device {args.instance}, {len(objects)} points, "
-          f"{len(logs)} histories", flush=True)
+    print(f"Simulated {'controller' if args.generic else 'JACE'} up: {args.ip.split('/')[0]}:{args.port}, "
+          f"device {args.instance}, {len(objects)} points, {len(logs)} histories, {len(schedules)} schedules", flush=True)
 
-    sat = next(obj for obj, *_ in objects if obj.objectName == "AHU1_SAT")
+    sat = by_name.get("AHU1_SAT")
+    from bacpypes3.basetypes import EventState, StatusFlags
+
+    def set_alarm(obj, on: bool, kind: str = "in-alarm") -> None:
+        bit = 0 if kind == "in-alarm" else 1
+        flags = [0, 0, 0, 0]
+        flags[bit] = 1 if on else 0
+        obj.statusFlags = StatusFlags(flags)
+        obj.eventState = EventState("highLimit" if on and kind == "in-alarm" else "fault" if on else "normal")
+        if kind == "fault":
+            obj.reliability = "overRange" if on else "noFaultDetected"
+
+    for name in ALARM_ALWAYS:
+        if name in by_name:
+            set_alarm(by_name[name], True)
+    for name in FAULT_ALWAYS:
+        if name in by_name:
+            set_alarm(by_name[name], True, "fault")
+    ef_changed: list[float] = []
     t0 = time.time()
     tick = 0
     try:
@@ -280,7 +376,22 @@ async def main() -> None:
                     continue
                 wave = math.sin(phase + hash(obj.objectName) % 7) * drift
                 obj.presentValue = round(float(start) + wave + random.uniform(-drift, drift) * 0.15, 2)
-            if logs and tick % 3 == 0:
+            if args.extras and not args.generic:
+                elapsed = time.time() - t0
+                for name, (a, b) in ALARM_WINDOW.items():
+                    set_alarm(by_name[name], a <= elapsed < b)
+                comp = by_name["RTU2_Comp_Sts"]
+                comp.presentValue = "inactive" if str(comp.presentValue) == "active" else "active"
+                # the exhaust fan proves about 2 s after its command changes
+                cmd, sts = by_name["EF1_Cmd"], by_name["EF1_Sts"]
+                if str(cmd.presentValue) != str(sts.presentValue):
+                    ef_changed.append(time.time())
+                    if time.time() - ef_changed[0] >= 2:
+                        sts.presentValue = cmd.presentValue
+                        ef_changed.clear()
+                else:
+                    ef_changed.clear()
+            if logs and sat is not None and tick % 3 == 0:
                 # the supply air history keeps logging, so there is always something new to copy
                 store[1].append((time.time(), "real", float(sat.presentValue)))
                 logs[1].recordCount = logs[1].totalRecordCount = len(store[1])

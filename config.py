@@ -3,12 +3,25 @@
 One YAML file (config.yaml next to this module, or the path in the
 NIAGARA_MCP_CONFIG environment variable) is shared by the poller, the MCP
 server and the command-line tools.
+
+A file can describe one station (the original layout) or several, under a
+`stations:` mapping. Each station is the top-level settings with its own
+section merged over them, and gets its own database, audit log, poller and
+BACnet port, so sites never mix:
+
+    stations:
+      office:  {bacnet: {jace_address: 192.168.1.140}}
+      plant:   {kind: bacnet, bacnet: {device_address: 192.168.1.60}}
+
+`kind: niagara` (the default) is a JACE; `kind: bacnet` is any other BACnet/IP
+controller, which has no Niagara health points.
 """
 
 from __future__ import annotations
 
 import copy
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +33,11 @@ ROOT = Path(__file__).resolve().parent
 # code and cannot be lowered from config.yaml.
 MIN_WRITE_PRIORITY = 8
 
+STATION_KINDS = ("niagara", "bacnet")
+
 DEFAULTS: dict[str, Any] = {
+    # niagara: a JACE / Niagara station. bacnet: any other BACnet/IP controller.
+    "kind": "niagara",
     "site": {
         "id": "site",
         "name": "Site",
@@ -31,6 +48,7 @@ DEFAULTS: dict[str, Any] = {
         "exports": "data/exports",
         "audit_log": "audit.log",
         "logs": "logs",
+        "reports": "reports",
     },
     "bacnet": {
         # Laptop address facing the JACE, with mask, e.g. "192.168.1.50/24".
@@ -106,6 +124,33 @@ DEFAULTS: dict[str, Any] = {
         "command_timeout_s": 15,
         # object name -> limits. Analog points need min and max.
         "allowlist": {},
+        # Schedule object names Claude may edit (two-step confirm, like overrides).
+        # name -> {} or {values: [allowed values]}. Empty = no schedule edits.
+        "schedules": {},
+        # Most time/value entries allowed in one day of a weekly schedule.
+        "max_periods_per_day": 6,
+    },
+    # Alarms: tracked from each point's status flags (in-alarm, fault) on every poll.
+    "alarms": {
+        "enabled": True,
+        "retention_days": 365,
+    },
+    # BACnet Schedule objects in the export table.
+    "schedules": {
+        "enabled": True,
+    },
+    # Fault detection rules over stored history. Thresholds can be tuned per site.
+    "fdd": {
+        "window_hours": 24,
+        "min_duration_min": 15,
+        "sample_min": 5,
+        "valve_open_pct": 10.0,
+        "flatline_hours": 6,
+        "max_starts_per_hour": 6,
+        # a stored value is trusted for this long after its last row (longer gaps are treated as no data)
+        "stale_min": 60,
+        "temp_c_range": [-45.0, 130.0],
+        "humidity_range": [0.0, 100.0],
     },
     "tagging": {
         # Points matching these patterns are resolved as excluded, with the
@@ -144,10 +189,11 @@ def _deep_merge(base: dict, override: dict) -> dict:
 class Config:
     """Thin wrapper over the merged config dict with resolved paths."""
 
-    def __init__(self, data: dict, path: Path):
+    def __init__(self, data: dict, path: Path, station: str = "default"):
         self.data = data
         self.path = path
         self.root = path.parent
+        self.station = station
 
     def __getitem__(self, key: str) -> Any:
         return self.data[key]
@@ -176,6 +222,22 @@ class Config:
         return self._resolve(self.data["paths"]["logs"])
 
     @property
+    def reports_dir(self) -> Path:
+        return self._resolve(self.data["paths"]["reports"])
+
+    @property
+    def kind(self) -> str:
+        return str(self.data.get("kind") or "niagara")
+
+    @property
+    def is_niagara(self) -> bool:
+        return self.kind == "niagara"
+
+    @property
+    def schedule_allowlist(self) -> dict[str, dict]:
+        return self.data["writes"].get("schedules") or {}
+
+    @property
     def write_priority(self) -> int:
         return int(self.data["writes"]["priority"])
 
@@ -191,6 +253,8 @@ class Config:
         return entry
 
     def health_names(self) -> dict[str, str]:
+        if not self.is_niagara:
+            return {}
         return {k: v for k, v in (self.data.get("health_points") or {}).items() if v}
 
 
@@ -199,8 +263,7 @@ def config_path() -> Path:
     return Path(env).resolve() if env else ROOT / "config.yaml"
 
 
-def load_config(path: str | os.PathLike | None = None) -> Config:
-    p = Path(path).resolve() if path else config_path()
+def _read_raw(p: Path) -> dict:
     if not p.exists():
         raise ConfigError(
             f"Config file not found: {p}. Copy config.example.yaml to config.yaml "
@@ -208,10 +271,117 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         )
     with open(p, "r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
-    data = _deep_merge(DEFAULTS, raw)
-    cfg = Config(data, p)
-    validate(cfg)
-    return cfg
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{p.name} must be a YAML mapping")
+    return raw
+
+
+def _station_data(raw: dict, name: str, index: int) -> dict:
+    """Top-level settings with one station's section merged over them."""
+    base = {k: v for k, v in raw.items() if k != "stations"}
+    own = (raw.get("stations") or {}).get(name) or {}
+    if not isinstance(own, dict):
+        raise ConfigError(f"stations.{name} must be a mapping")
+    own = copy.deepcopy(own)
+    bac = own.get("bacnet") or {}
+    if not (bac.get("jace_address") or bac.get("device_address")):
+        raise ConfigError(f"stations.{name}: set bacnet.jace_address (or device_address) for this station. "
+                          "Each station must name its own controller.")
+    # friendlier names for a controller that is not a JACE
+    for alias, key in (("device_address", "jace_address"), ("device_instance", "jace_device_instance")):
+        if alias in bac:
+            bac.setdefault(key, bac.pop(alias))
+    data = _deep_merge(_deep_merge(DEFAULTS, base), own)
+    paths = data["paths"]
+    own_paths = own.get("paths") or {}
+    # each station keeps its own database, audit log, exports and reports unless told otherwise
+    if "db" not in own_paths:
+        paths["db"] = f"data/{name}.db"
+    if "audit_log" not in own_paths:
+        paths["audit_log"] = f"audit.{name}.log"
+    if "exports" not in own_paths:
+        paths["exports"] = f"{str(paths['exports']).rstrip('/')}/{name}"
+    if "reports" not in own_paths:
+        paths["reports"] = f"{str(paths['reports']).rstrip('/')}/{name}"
+    # one poller per station, so each needs its own local UDP port
+    if "local_port" not in bac:
+        data["bacnet"]["local_port"] = int(data["bacnet"]["local_port"]) + index
+    # and its own BACnet device instance on the network
+    if "local_device_instance" not in bac:
+        data["bacnet"]["local_device_instance"] = int(data["bacnet"]["local_device_instance"]) + index * 10
+    site = data["site"]
+    if "id" not in (own.get("site") or {}):
+        site["id"] = name
+    if "name" not in (own.get("site") or {}):
+        site["name"] = name
+    return data
+
+
+def station_names(path: str | os.PathLike | None = None) -> list[str]:
+    """Station names in the config file, in file order (['default'] for a one-station file)."""
+    p = Path(path).resolve() if path else config_path()
+    raw = _read_raw(p)
+    stations = raw.get("stations")
+    return list(stations) if stations else ["default"]
+
+
+def load_stations(path: str | os.PathLike | None = None) -> dict[str, Config]:
+    """Every station in the config file, validated together."""
+    p = Path(path).resolve() if path else config_path()
+    raw = _read_raw(p)
+    stations = raw.get("stations")
+    if stations is None:
+        data = _deep_merge(DEFAULTS, raw)
+        cfg = Config(data, p, "default")
+        validate(cfg)
+        return {"default": cfg}
+    if not isinstance(stations, dict) or not stations:
+        raise ConfigError("stations must be a mapping of station name -> settings")
+    shared_writes = raw.get("writes") or {}
+    for key in ("allowlist", "schedules"):
+        if shared_writes.get(key):
+            raise ConfigError(f"writes.{key} is set at the top level of a file with stations. Put it under each "
+                              f"station (stations.<name>.writes.{key}), so a point can only be written at the "
+                              "station it belongs to.")
+    out: dict[str, Config] = {}
+    for i, name in enumerate(stations):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,40}", str(name)):
+            raise ConfigError(f"Station name {name!r}: use letters, digits, - and _ only")
+        cfg = Config(_station_data(raw, str(name), i), p, str(name))
+        validate(cfg)
+        out[str(name)] = cfg
+    for attr, label in (("db_path", "paths.db"), ("audit_log_path", "paths.audit_log")):
+        seen: dict[Path, str] = {}
+        for name, cfg in out.items():
+            v = getattr(cfg, attr)
+            if v in seen:
+                raise ConfigError(f"Stations {seen[v]} and {name} share {label}; each station needs its own")
+            seen[v] = name
+    devices: dict[tuple, str] = {}
+    for name, cfg in out.items():
+        key = (str(cfg["bacnet"]["jace_address"]), cfg["bacnet"].get("jace_device_instance"))
+        if key in devices:
+            raise ConfigError(f"Stations {devices[key]} and {name} point at the same controller ({key[0]}).")
+        devices[key] = name
+    ports: dict[tuple, str] = {}
+    for name, cfg in out.items():
+        key = (str(cfg["bacnet"].get("local_ip")), int(cfg["bacnet"]["local_port"]))
+        if key in ports:
+            raise ConfigError(
+                f"Stations {ports[key]} and {name} both use local UDP port {key[1]}. Each station's poller "
+                "needs its own bacnet.local_port."
+            )
+        ports[key] = name
+    return out
+
+
+def load_config(path: str | os.PathLike | None = None, station: str | None = None) -> Config:
+    """One station's settings. Without a name: NIAGARA_MCP_STATION, else the first station."""
+    stations = load_stations(path)
+    name = station or os.environ.get("NIAGARA_MCP_STATION") or next(iter(stations))
+    if name not in stations:
+        raise ConfigError(f"No station named {name!r} in the config. Stations: {', '.join(stations)}")
+    return stations[name]
 
 
 def validate(cfg: Config) -> None:
@@ -236,4 +406,26 @@ def validate(cfg: Config) -> None:
         if lo is not None and not (float(lo) < float(hi)):
             raise ConfigError(f"writes.allowlist.{name}: min must be below max")
     if not cfg.data["bacnet"].get("jace_address"):
-        raise ConfigError("bacnet.jace_address is required")
+        raise ConfigError(f"{_where(cfg)}bacnet.jace_address (or device_address) is required")
+    if cfg.kind not in STATION_KINDS:
+        raise ConfigError(f"{_where(cfg)}kind must be one of {', '.join(STATION_KINDS)} (got {cfg.kind!r})")
+    sched = cfg.data["writes"].get("schedules") or {}
+    if not isinstance(sched, dict):
+        raise ConfigError(f"{_where(cfg)}writes.schedules must be a mapping of schedule name -> options")
+    for name, entry in list(sched.items()):
+        if entry is None:
+            sched[name] = {}
+        elif not isinstance(entry, dict):
+            raise ConfigError(f"{_where(cfg)}writes.schedules.{name} must be a mapping (or empty)")
+        elif "values" in entry and not isinstance(entry["values"], list):
+            raise ConfigError(f"{_where(cfg)}writes.schedules.{name}.values must be a list")
+        else:
+            lo, hi = entry.get("min"), entry.get("max")
+            if (lo is None) != (hi is None):
+                raise ConfigError(f"{_where(cfg)}writes.schedules.{name} needs both min and max, or neither")
+            if lo is not None and not float(lo) < float(hi):
+                raise ConfigError(f"{_where(cfg)}writes.schedules.{name}: min must be below max")
+
+
+def _where(cfg: Config) -> str:
+    return "" if cfg.station == "default" else f"stations.{cfg.station}: "
