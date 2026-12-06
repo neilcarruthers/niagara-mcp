@@ -261,18 +261,29 @@ A step is refused before anything is written if:
 
 ## Energy
 
-`energy_summary` reports electricity use from the station's meters: kWh counters, kW demand points, and the station's own meter histories. It gives:
+`energy_summary` reports utility use from the station's meters. It reads counters, rate points and the station's own meter histories, and recognises meters by their BACnet units, tags and names.
 
-- kWh per day
-- peak kW and when it happened
-- baseload (10th percentile of hourly kW)
+| Commodity | Counters | Rates | Reported in |
+| --- | --- | --- | --- |
+| Electricity | kWh (Wh, MWh) | kW | kWh, kW |
+| Thermal (BTU meters), heating and cooling apart | kBTU, ton-hours, kWh or GJ on a water loop | MBH, tons | kBTU and kBTU/h, plus kWh and GJ equivalents |
+| Natural gas | m³, ft³, CCF, therms | m³/h, cfh | m³ (therms kept apart unless `gas_kbtu_per_m3` is set) |
+| Domestic water | m³, L, US/imperial gallons | L/s, gpm | m³, m³/h |
+| Steam | kg, lb | kg/h, lb/h | kg, kg/h |
+
+For each meter it gives:
+
+- use per day
+- peak rate and when it happened
+- baseload (10th percentile of hourly rate)
 - how much was used outside occupied hours
+- data coverage
 
-It also gives a cost when `energy.rate_per_kwh` is set. Occupied hours are under `energy` in `config.yaml` (default Mon–Fri 07:00–18:00, site time).
+It also gives a cost wherever a rate is set (`rate_per_kwh`, `rate_per_kbtu_heating` / `_cooling`, `rate_per_m3_gas`, `rate_per_therm`, `rate_per_m3_water`, `rate_per_kg_steam`). Totals are kept per commodity and never added across commodities. A BTU meter's supply and return temperatures and loop flow are not treated as meters, and neither is HVAC loop or air flow. Occupied hours are under `energy` in `config.yaml` (default Mon–Fri 07:00–18:00, site time).
 
 - **Counter resets and glitches:** a counter that resets is handled. An impossible jump is dropped, with a note.
 - **Gaps:** a value is trusted for at most an hour, so outages are not counted as use.
-- **Double counting:** when a kW and a kWh point measure the same meter, only the kWh one goes in the totals.
+- **Double counting:** when a rate point and a counter measure the same meter (kW and kWh, tons and ton-hours), only the counter goes in the totals.
 
 The building report includes an energy section.
 

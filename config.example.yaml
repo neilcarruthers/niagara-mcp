@@ -76,6 +76,13 @@ energy:
   occupied_start: "07:00"
   occupied_end: "18:00"
   rate_per_kwh: null                  # e.g. 0.11 to show an estimated cost
+  rate_per_kbtu_heating: null         # thermal (BTU meters); rate_per_kbtu covers both services
+  rate_per_kbtu_cooling: null
+  rate_per_m3_gas: null
+  rate_per_therm: null
+  rate_per_m3_water: null
+  rate_per_kg_steam: null
+  gas_kbtu_per_m3: null               # natural gas heat content, to relate therms and m³ (about 36.6)
   currency: CAD
 
 # BACnet Schedule objects in the export table are read at each discovery.

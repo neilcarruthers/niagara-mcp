@@ -1,24 +1,35 @@
-"""Energy summaries from electrical meters in the stored point history.
+"""Utility summaries (electricity, thermal, gas, water, steam) from the stored point history.
 
-Finds the site's electrical meters (kWh counters and kW demand points, plus
-station histories of a meter that has no exported point) and works out, for a
-window: total kWh, kWh per local day, energy used outside occupied hours, peak
-demand, baseload and cost.
+Finds the site's utility meters and works out, for a window: total use, use
+per local day, use outside occupied hours, peak demand or flow, baseload and
+cost. Meters are counters (cumulative kWh, kBTU, m³, therms, kg) or rates
+(kW, kBTU/h, m³/h, kg/h). They can be exported points or station histories
+that have no exported point.
+
+Every meter is normalised to its commodity's unit:
+
+    electricity  kWh,   rate kW
+    thermal      kBTU,  rate kBTU/h (MBH); heating or cooling where it can tell
+    gas          m³,    rate m³/h; therms are kept as therms (energy)
+    water        m³,    rate m³/h
+    steam        kg,    rate kg/h
 
 Everything here reads the database only: no network, no writes. Readings are
 deadband/heartbeat compressed, so each series is treated as a step function.
 
-* kWh counters: consumption is the sum of the increments between consecutive
+* Counters: consumption is the sum of the increments between consecutive
   samples. A drop is a counter reset or rollover: the reading after it is
   counted as a fresh count from 0. A single increment far above the window's
-  typical demand (spike_factor x the median kW) is a glitch and is left out.
-  Each increment is spread evenly over its interval when it is split into
-  days, occupied / after-hours time and hours.
-* kW points: the step function is integrated. A value holds until the next
-  sample but for at most stale_min after it, so no energy is invented across
-  an outage; that time counts as no data.
+  typical rate (spike_factor x the median) is a glitch and is left out. Each
+  increment is spread evenly over its interval when it is split into days,
+  occupied / after-hours time and hours.
+* Rates: the step function is integrated. A value holds until the next
+  sample but for at most stale_min after it, so no use is invented across an
+  outage; that time counts as no data.
 
 Day boundaries and occupied hours are local time in the site's time zone.
+Totals are kept per commodity (heating and cooling apart) and never added
+across commodities.
 """
 
 from __future__ import annotations
@@ -43,26 +54,136 @@ DEFAULTS: dict[str, Any] = {
     # a stored value (or a counter interval) is trusted for at most this long;
     # the poller writes a heartbeat row about every 15 min, so a longer gap means it was down
     "stale_min": 60,
-    # a single counter increment implying more than this many times the window's median kW is a glitch
+    # a single counter increment implying more than this many times the window's median rate is a glitch
     "spike_factor": 10.0,
+    # water and gas use is bursty (a few busy minutes against a near-zero median), so they get more headroom
+    "spike_factor_water": 50.0,
+    "spike_factor_gas": 50.0,
+    "rate_per_kbtu": None,
+    "rate_per_kbtu_heating": None,
+    "rate_per_kbtu_cooling": None,
+    "rate_per_m3_gas": None,
+    "rate_per_therm": None,
+    "rate_per_m3_water": None,
+    "rate_per_kg_steam": None,
+    # heating value of the gas, to show therms as approximate m³ and m³ as approximate therms (None = don't)
+    "gas_kbtu_per_m3": None,
 }
 
-ENERGY_UNITS = {"kilowatt-hours": 1.0, "watt-hours": 0.001, "megawatt-hours": 1000.0}
-POWER_UNITS = {"kilowatts": 1.0, "watts": 0.001, "megawatts": 1000.0}
+COMMODITIES = ("electricity", "thermal", "gas", "water", "steam")
+KBTU_PER_KWH = 3.41214
+KBTU_PER_GJ = 947.817
+KBTU_PER_THERM = 100.0
+M3_PER_FT3 = 0.0283168
+M3_PER_USGAL = 0.00378541
+M3_PER_IMPGAL = 0.00454609
+KG_PER_LB = 0.453592
+
+# BACnet engineering units (as the poller stores them) -> (family, measure, scale to the family's base unit).
+# Families: elec (kWh / kW), thermal (kBTU / kBTU/h), volume (m³ / m³/h), therm (therms), mass (kg / kg/h).
+UNITS: dict[str, tuple[str, str, float]] = {
+    "kilowatt-hours": ("elec", "counter", 1.0), "watt-hours": ("elec", "counter", 0.001),
+    "megawatt-hours": ("elec", "counter", 1000.0),
+    "kilowatts": ("elec", "rate", 1.0), "watts": ("elec", "rate", 0.001), "megawatts": ("elec", "rate", 1000.0),
+    "btus": ("thermal", "counter", 0.001), "kilo-btus": ("thermal", "counter", 1.0), "mega-btus": ("thermal", "counter", 1000.0),
+    "ton-hours": ("thermal", "counter", 12.0),
+    "joules": ("thermal", "counter", KBTU_PER_GJ / 1e9), "kilojoules": ("thermal", "counter", KBTU_PER_GJ / 1e6),
+    "megajoules": ("thermal", "counter", KBTU_PER_GJ / 1e3),
+    "btus-per-hour": ("thermal", "rate", 0.001), "btus-per-minute": ("thermal", "rate", 0.06),
+    "kilo-btus-per-hour": ("thermal", "rate", 1.0), "kilo-btus-per-minute": ("thermal", "rate", 60.0),
+    "mega-btus-per-hour": ("thermal", "rate", 1000.0), "tons-refrigeration": ("thermal", "rate", 12.0),
+    "joules-per-hour": ("thermal", "rate", KBTU_PER_GJ / 1e9), "kilojoules-per-hour": ("thermal", "rate", KBTU_PER_GJ / 1e6),
+    "megajoules-per-hour": ("thermal", "rate", KBTU_PER_GJ / 1e3),
+    "kilojoules-per-second": ("thermal", "rate", KBTU_PER_KWH),
+    "therms": ("therm", "counter", 1.0),
+    "cubic-meters": ("volume", "counter", 1.0), "cubic-feet": ("volume", "counter", M3_PER_FT3),
+    "liters": ("volume", "counter", 0.001), "milliliters": ("volume", "counter", 1e-6),
+    "us-gallons": ("volume", "counter", M3_PER_USGAL), "imperial-gallons": ("volume", "counter", M3_PER_IMPGAL),
+    "millions-of-us-gallons": ("volume", "counter", M3_PER_USGAL * 1e6),
+    "millions-of-imperial-gallons": ("volume", "counter", M3_PER_IMPGAL * 1e6),
+    "cubic-meters-per-hour": ("volume", "rate", 1.0), "cubic-meters-per-minute": ("volume", "rate", 60.0),
+    "cubic-meters-per-second": ("volume", "rate", 3600.0), "cubic-meters-per-day": ("volume", "rate", 1 / 24),
+    "cubic-feet-per-hour": ("volume", "rate", M3_PER_FT3), "cubic-feet-per-minute": ("volume", "rate", M3_PER_FT3 * 60),
+    "cubic-feet-per-second": ("volume", "rate", M3_PER_FT3 * 3600), "cubic-feet-per-day": ("volume", "rate", M3_PER_FT3 / 24),
+    "liters-per-hour": ("volume", "rate", 0.001), "liters-per-minute": ("volume", "rate", 0.06),
+    "liters-per-second": ("volume", "rate", 3.6),
+    "us-gallons-per-minute": ("volume", "rate", M3_PER_USGAL * 60), "us-gallons-per-hour": ("volume", "rate", M3_PER_USGAL),
+    "imperial-gallons-per-minute": ("volume", "rate", M3_PER_IMPGAL * 60),
+    "kilograms": ("mass", "counter", 1.0), "pounds-mass": ("mass", "counter", KG_PER_LB),
+    "kilograms-per-hour": ("mass", "rate", 1.0), "kilograms-per-minute": ("mass", "rate", 60.0),
+    "kilograms-per-second": ("mass", "rate", 3600.0),
+    "pounds-mass-per-hour": ("mass", "rate", KG_PER_LB), "pounds-mass-per-minute": ("mass", "rate", KG_PER_LB * 60),
+    "pounds-mass-per-second": ("mass", "rate", KG_PER_LB * 3600),
+}
+ENERGY_UNITS = {u: v[2] for u, v in UNITS.items() if v[:2] == ("elec", "counter")}
+POWER_UNITS = {u: v[2] for u, v in UNITS.items() if v[:2] == ("elec", "rate")}
 TAG_UNITS = {"kWh": ("energy", 1.0), "Wh": ("energy", 0.001), "MWh": ("energy", 1000.0),
              "kW": ("power", 1.0), "W": ("power", 0.001), "MW": ("power", 1000.0)}
+
+# unit words in a name (for points with no units and for station histories):
+# (pattern, family, measure, scale, label). Checked in order on the name with separators as spaces,
+# both as written ('chw tonhrs') and with camelCase split ('chw ton hrs').
+NAME_UNITS: list[tuple[re.Pattern, str, str, float, str]] = [
+    (re.compile(p), fam, meas, scale, label) for p, fam, meas, scale, label in [
+        (r" mmbtus? ", "thermal", "counter", 1000.0, "MMBTU"),
+        (r" (k|m)btu ?(h|hr|ph) | mbh ", "thermal", "rate", 1.0, "kBTU/h"),
+        (r" (k|m)btus? ", "thermal", "counter", 1.0, "kBTU"),
+        (r" ton ?h(ou)?r?s? | tonhrs? ", "thermal", "counter", 12.0, "ton-hours"),
+        (r" tons? ", "thermal", "rate", 12.0, "tons"),
+        (r" gj ", "thermal", "counter", KBTU_PER_GJ, "GJ"),
+        (r" (therms?|thm) ", "therm", "counter", 1.0, "therms"),
+        (r" (m3|m³) ?(h|hr|ph) ", "volume", "rate", 1.0, "m³/h"),
+        (r" (m3|m³) ", "volume", "counter", 1.0, "m³"),
+        (r" s?cfh ", "volume", "rate", M3_PER_FT3, "ft³/h"),
+        (r" s?cfm ", "volume", "rate", M3_PER_FT3 * 60, "ft³/min"),
+        (r" (ccf|hcf) ", "volume", "counter", M3_PER_FT3 * 100, "CCF"),
+        (r" mcf ", "volume", "counter", M3_PER_FT3 * 1000, "MCF"),
+        (r" (ft3|cf|cuft|cu ft) ", "volume", "counter", M3_PER_FT3, "ft³"),
+        (r" gpm ", "volume", "rate", M3_PER_USGAL * 60, "US gpm"),
+        (r" (lps|l s) ", "volume", "rate", 3.6, "L/s"),
+        (r" (gal|gals|gallons?|usg) ", "volume", "counter", M3_PER_USGAL, "US gal"),
+        (r" (litres?|liters?|ltrs?) ", "volume", "counter", 0.001, "L"),
+        (r" (pph|lbh|lbhr|lbshr|lbs? ?(h|hr)|lbs? per h(ou)?r) ", "mass", "rate", KG_PER_LB, "lb/h"),
+        (r" (lbs?|pounds?) ", "mass", "counter", KG_PER_LB, "lb"),
+        (r" (kgh|kghr|kg ?(h|hr)) ", "mass", "rate", 1.0, "kg/h"),
+        (r" kgs? ", "mass", "counter", 1.0, "kg"),
+    ]
+]
+
+# base units per (commodity, measure)
+BASE = {("electricity", "counter"): "kWh", ("electricity", "rate"): "kW", ("thermal", "counter"): "kBTU",
+        ("thermal", "rate"): "kBTU/h", ("gas", "counter"): "m³", ("gas", "rate"): "m³/h", ("water", "counter"): "m³",
+        ("water", "rate"): "m³/h", ("steam", "counter"): "kg", ("steam", "rate"): "kg/h"}
+COUNTER_KIND = {"electricity": "energy", "thermal": "energy", "gas": "volume", "water": "volume", "steam": "mass"}
+
 DAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
-# name words that mark a value as something other than metered consumption or demand
-NOT_METERED = {"peak", "max", "min", "limit", "sp", "setpoint", "target", "cmd"}
-# name words for something that is not active electrical energy
-NOT_ELEC = {"gas", "water", "steam", "btu", "thermal", "volt", "volts", "amp", "amps", "pf", "freq", "hz",
-            "factor", "kva", "kvah", "kvar", "kvarh", "reactive", "apparent", "temp", "flow", "pressure"}
+# never a utility meter: setpoints, commands, limits, temperatures, positions, electrical quality values
+EXCLUDE_WORDS = {"peak", "max", "min", "limit", "sp", "setpoint", "stpt", "target", "cmd", "temp", "tmp", "t", "dt",
+                 "delta", "pressure", "press", "humidity", "rh", "valve", "vlv", "damper", "dmpr", "pos", "position",
+                 "alarm", "alm", "sts", "status", "pf", "volt", "volts", "amp", "amps", "freq", "hz", "factor",
+                 "kva", "kvah", "kvar", "kvarh", "reactive", "apparent", "rssi"}
+EXCLUDE_MARKERS = {"sp", "cmd", "temp", "pressure", "humidity", "valve", "damper", "position", "delta", "alarm"}
 ENERGY_WORDS = {"energy", "consumption", "usage"}
 POWER_WORDS = {"power", "demand"}
-METER_WORDS = {"meter", "mtr", "elec", "electric", "electrical", "elecmeter", "pm", "em"}
+METER_WORDS = {"meter", "mtr", "elecmeter"}
+COOL_WORDS = {"chilled", "chw", "cooling", "cool", "clg", "tons", "ton", "tonhrs", "tonhr"}
+HEAT_WORDS = {"hot", "hw", "hhw", "heating", "heat", "htg"}
+THERMAL_WORDS = {"btu", "btus", "kbtu", "mbtu", "mmbtu", "mbh", "thermal", "tonhrs", "tonhr", "gj", "tons"}
+LOOP_WORDS = COOL_WORDS | HEAT_WORDS | {"condenser", "cdw", "cnd", "glycol", "loop"}
+LOOP_MARKERS = {"chilled", "hot", "heat", "cool", "condenser"}
+DEVICE_WORDS = {"pump", "pmp", "fan", "motor", "chiller", "chlr", "compressor", "comp", "ahu", "rtu", "vav", "fcu", "vfd",
+                "chwp", "hwp", "cwp", "boiler", "blr", "tower"}
+DEVICE_MARKERS = {"pump", "fan", "motor", "chiller", "compressor", "ahu", "rtu", "vav", "fcu", "coolingTower", "boiler"}
+GAS_WORDS = {"gas", "ng", "natgas", "naturalgas"}
+DOMESTIC_WORDS = {"domestic", "dcw", "dhw", "city", "potable", "makeup", "irrigation", "wm"}
+STEAM_WORDS = {"steam", "stm"}
+AIR_WORDS = {"air", "sa", "ra", "oa", "ea", "airflow"}
 # words dropped from a name to get the meter it belongs to ('Main_kW' and 'Main_kWh' -> 'main')
-STEM_DROP = {"kw", "kwh", "wh", "mw", "mwh", "power", "energy", "demand", "consumption", "usage", "total"}
+STEM_DROP = {"kw", "kwh", "wh", "mw", "mwh", "power", "energy", "demand", "consumption", "usage", "total", "tot",
+             "btu", "kbtu", "mbtu", "mbh", "tons", "ton", "tonhrs", "tonhr", "hrs", "gj", "flow", "rate", "vol", "volume",
+             "m3", "gal", "gals", "gpm", "cfh", "cfm", "lbs", "lb", "lbh", "pph", "kg", "kgh", "therms", "therm",
+             "totalizer", "meter", "mtr"}
 
 
 # ---------------------------------------------------------------- helpers
@@ -85,11 +206,24 @@ def _words(text: str) -> tuple[set[str], set[str]]:
     return low, low | {w.lower() for w in camel}
 
 
-def _history_kind(name: str, description: str) -> tuple[str, float] | None:
-    """(kind, scale to kW / kWh) for an unlinked history that looks like an electrical meter, else None."""
-    raw, every = _words(f"{name} {description}")
-    if every & NOT_METERED or every & NOT_ELEC:
-        return None
+def _forms(text: str) -> tuple[str, str]:
+    """The text lower-cased with separators as single spaces, as written and with camelCase split."""
+    raw = " " + re.sub(r"[^a-z0-9³]+", " ", (text or "").lower()).strip() + " "
+    camel = re.sub(r"(?<=[a-z])(?=[A-Z][a-z])", " ", text or "")
+    camel = " " + re.sub(r"[^a-z0-9³]+", " ", camel.lower()).strip() + " "
+    return raw, camel
+
+
+def _name_unit(text: str) -> tuple[str, str, float, str] | None:
+    raw, camel = _forms(text)
+    for pat, fam, meas, scale, label in NAME_UNITS:
+        if pat.search(raw) or pat.search(camel):
+            return fam, meas, scale, label
+    return None
+
+
+def _elec_name_unit(raw: set[str]) -> tuple[str, float] | None:
+    """Electrical unit words in a name: ('energy' | 'power', scale)."""
     if raw & {"kwh", "kwhr"}:
         return "energy", 1.0
     if "mwh" in raw:
@@ -100,37 +234,118 @@ def _history_kind(name: str, description: str) -> tuple[str, float] | None:
         return "power", 1.0
     if "mw" in raw:
         return "power", 1000.0
-    if every & ENERGY_WORDS:
-        return "energy", 1.0
-    if every & POWER_WORDS:
-        return "power", 1.0
-    if every & METER_WORDS and every & {"meter", "mtr", "elecmeter"}:
-        return "energy", 1.0
     return None
 
 
-def _point_kind(row: sqlite3.Row) -> tuple[str, float] | None:
-    units = row["units"] or ""
-    m = markers(tags := db.jl(row["tags"]))
-    raw, every = _words(row["name"])
-    if str(row["object_type"]) == "analog-output" or m & {"sp", "cmd"} or every & NOT_METERED:
+def _service(every: set[str], m: set[str], units: str, label: str) -> str | None:
+    cool = bool(every & COOL_WORDS or m & {"chilled", "cool", "cooling"} or units in ("ton-hours", "tons-refrigeration")
+                or label in ("ton-hours", "tons"))
+    heat = bool(every & HEAT_WORDS or m & {"hot", "heat", "heating"})
+    if cool and not heat:
+        return "cooling"
+    if heat and not cool:
+        return "heating"
+    return None
+
+
+def classify(name: str, description: str = "", units: str = "", tags: dict | None = None, *,
+             object_type: str = "analog-input", history: bool = False) -> dict | None:
+    """What utility a point or history measures: {commodity, service, measure, kind, scale, units, assumed}
+    or None. scale converts the stored value to the commodity's base unit (BASE)."""
+    tags = tags or {}
+    m = markers(tags)
+    raw, every = _words(f"{name} {description}")
+    name_raw, _ = _words(name)
+    if str(object_type) == "analog-output" or m & EXCLUDE_MARKERS or every & EXCLUDE_WORDS:
         return None
-    if units in ENERGY_UNITS:
-        return "energy", ENERGY_UNITS[units]
-    if units in POWER_UNITS:
-        return "power", POWER_UNITS[units]
+    thermal_strong = bool(every & THERMAL_WORDS)
+    loop = bool(every & LOOP_WORDS or m & LOOP_MARKERS)
+    device = bool(every & DEVICE_WORDS or m & DEVICE_MARKERS)
+    thermal_ctx = thermal_strong or (loop and not device and "elec" not in m)
+    assumed = False
+    label = ""
+    fam = meas = None
+    scale = 1.0
     if units:
-        return None  # some other quantity (kVA, amps...)
-    if m & {"reactive", "apparent"} or "elec" not in m:
+        if units not in UNITS:
+            return None  # some other quantity (kVA, amps, °C, %...)
+        fam, meas, scale = UNITS[units]
+        label = units
+    else:
+        found = _name_unit(f"{name} {description}")
+        elec = _elec_name_unit(raw)
+        if found is not None:
+            fam, meas, scale, label = found
+        elif elec is not None and (history or "elec" in m or thermal_ctx):
+            fam, meas, scale = "elec", "counter" if elec[0] == "energy" else "rate", elec[1]
+            label = {"energy": "kWh", "power": "kW"}[elec[0]] if elec[1] == 1.0 else ""
+        elif "elec" in m and m & {"energy", "power"} and not m & {"reactive", "apparent"}:
+            unit_tag = tags.get("unit")
+            kind, scale = TAG_UNITS.get(unit_tag, ("energy" if "energy" in m else "power", 1.0))
+            fam, meas = "elec", "counter" if kind == "energy" else "rate"
+            label, assumed = (unit_tag or ("kWh" if kind == "energy" else "kW")), unit_tag not in TAG_UNITS
+        elif thermal_ctx and (m & {"energy", "power"} or every & (ENERGY_WORDS | POWER_WORDS | METER_WORDS)
+                              or thermal_strong) and not every & (GAS_WORDS | STEAM_WORDS | DOMESTIC_WORDS):
+            rate = bool(m & {"power"} or every & POWER_WORDS)
+            fam, meas, scale, assumed = "thermal", "rate" if rate else "counter", 1.0, True
+            label = "kBTU/h" if rate else "kBTU"
+        elif history and not every & (GAS_WORDS | STEAM_WORDS | DOMESTIC_WORDS | {"water"}):
+            if every & ENERGY_WORDS or every & METER_WORDS:
+                fam, meas, label = "elec", "counter", "kWh"
+            elif every & POWER_WORDS:
+                fam, meas, label = "elec", "rate", "kW"
+            else:
+                return None
+        else:
+            return None  # gas, water or steam with no unit stated: m³, ft³ and therms differ too much to guess
+
+    commodity: str | None = None
+    if fam == "elec":
+        commodity = "thermal" if thermal_ctx else "electricity"
+        if commodity == "thermal":
+            scale *= KBTU_PER_KWH
+    elif fam == "thermal":
+        commodity = "thermal"
+    elif fam == "therm":
+        commodity = "gas"
+    elif fam == "volume":
+        if every & GAS_WORDS or "gas" in m:
+            commodity = "gas"
+        elif every & DOMESTIC_WORDS or "domestic" in m:
+            commodity = "water"
+        elif loop or every & AIR_WORDS or m & {"air"}:
+            return None  # HVAC loop or air flow, not a utility meter
+        elif "water" in name_raw or "water" in every:
+            commodity = "water"
+        elif meas == "counter" and label in ("liters", "us-gallons", "imperial-gallons", "US gal", "L", "milliliters"):
+            commodity = "water"
+        else:
+            return None
+    elif fam == "mass":
+        if every & STEAM_WORDS or "steam" in m:
+            commodity = "steam"
+        else:
+            return None
+    if commodity is None:
         return None
-    unit_tag = tags.get("unit")
-    if unit_tag in TAG_UNITS:
-        return TAG_UNITS[unit_tag]
-    if "energy" in m:
-        return "energy", 1.0
-    if "power" in m:
-        return "power", 1.0
-    return None
+    service = _service(every, m, units, label) if commodity == "thermal" else None
+    therm = fam == "therm"
+    if therm:
+        kind, unit, rate_unit = "energy", "therms", "therms/h"
+    else:
+        kind = COUNTER_KIND[commodity] if meas == "counter" else ("power" if commodity == "electricity" else "rate")
+        unit, rate_unit = BASE[(commodity, "counter")], BASE[(commodity, "rate")]
+    return {"commodity": commodity, "service": service, "measure": meas, "kind": kind, "scale": scale,
+            "units": units or label or (unit if meas == "counter" else rate_unit), "unit": unit, "rate_unit": rate_unit,
+            "assumed": assumed}
+
+
+def _history_kind(name: str, description: str) -> tuple[str, float] | None:
+    """(kind, scale to kW / kWh) for an unlinked history that is an electrical meter, else None."""
+    c = classify(name, description, history=True)
+    if c is None or c["commodity"] != "electricity":
+        return None
+    return c["kind"], c["scale"]
 
 
 def _stem(name: str) -> str:
@@ -164,6 +379,45 @@ def _fmt_h(seconds: float) -> str:
     if h < 2:
         return f"{seconds / 60:.0f} min"
     return f"{h:.1f} h" if h < 48 else f"{h / 24:.1f} days"
+
+
+def _when(iso_text: str | None) -> str:
+    if not iso_text:
+        return ""
+    return datetime.fromisoformat(iso_text).strftime("%a %b %d %H:%M")
+
+
+def _group_key(meter: dict) -> str:
+    """Totals group: commodity, thermal split by service, therm-metered gas apart from m³."""
+    c = meter["commodity"]
+    if c == "thermal":
+        return f"thermal_{meter['service']}" if meter.get("service") else "thermal"
+    if c == "gas" and meter["unit"] == "therms":
+        return "gas_therms"
+    return c
+
+
+GROUP_ORDER = ("electricity", "thermal_heating", "thermal_cooling", "thermal", "gas", "gas_therms", "water", "steam")
+GROUP_LABEL = {"electricity": "Electricity", "thermal_heating": "Heating (thermal)", "thermal_cooling": "Cooling (thermal)",
+               "thermal": "Thermal", "gas": "Natural gas", "gas_therms": "Natural gas (therms)", "water": "Water",
+               "steam": "Steam"}
+
+
+def _rate_key(s: dict, meter: dict) -> str | None:
+    """The settings key that prices this meter's unit, or None."""
+    g = _group_key(meter)
+    keys = {"electricity": ["rate_per_kwh"], "thermal_heating": ["rate_per_kbtu_heating", "rate_per_kbtu"],
+            "thermal_cooling": ["rate_per_kbtu_cooling", "rate_per_kbtu"], "thermal": ["rate_per_kbtu"],
+            "gas": ["rate_per_m3_gas"], "gas_therms": ["rate_per_therm"], "water": ["rate_per_m3_water"],
+            "steam": ["rate_per_kg_steam"]}[g]
+    return next((k for k in keys if s.get(k) is not None), None)
+
+
+def _cost(s: dict, key: str | None, total: float, after: float) -> dict | None:
+    if key is None:
+        return None
+    rate = float(s[key])
+    return {"currency": s["currency"], key: rate, "total": round(total * rate, 2), "after_hours": round(after * rate, 2)}
 
 
 # --------------------------------------------------------------- calendar
@@ -226,11 +480,14 @@ class Calendar:
 
 # ----------------------------------------------------------------- meters
 def find_meters(conn: sqlite3.Connection) -> list[dict]:
-    """Electrical energy sources: kWh counters and kW points, plus unlinked station histories of a meter.
+    """Utility meters: counters and rates from exported points, plus unlinked station histories named like a meter.
 
-    Each is {source: point|history, id, name, kind: energy|power, units, equip_id, scale, log_id}.
-    scale converts the stored value to kWh (energy) or kW (power). log_id is a point's linked
-    station history (used when the point has no readings in a window), or the history itself.
+    Each is {source: point|history, id, name, commodity, service, measure: counter|rate, kind, units, unit,
+    rate_unit, equip_id, scale, assumed, log_id}. kind is energy|power for electricity (as before) and
+    energy|volume|mass|rate for the others. scale converts the stored value to unit (counters) or rate_unit
+    (rates). units is what the meter reports in; assumed is True when no units were stated and they were
+    guessed from the name or tags. log_id is a point's linked station history (used when the point has no
+    readings in a window), or the history itself.
     """
     out: list[dict] = []
     links: dict[int, int] = {}
@@ -239,19 +496,17 @@ def find_meters(conn: sqlite3.Connection) -> list[dict]:
     sql = ("SELECT id, object_type, name, description, units, equip_id, tags FROM points "
            "WHERE present=1 AND tag_status != 'excluded' AND object_type LIKE 'analog%' ORDER BY name, id")
     for r in conn.execute(sql):
-        kind = _point_kind(r)
-        if kind is None:
+        c = classify(r["name"], r["description"] or "", r["units"] or "", db.jl(r["tags"]), object_type=r["object_type"])
+        if c is None:
             continue
-        out.append({"source": "point", "id": int(r["id"]), "name": r["name"], "kind": kind[0],
-                    "units": r["units"] or ("kWh" if kind[0] == "energy" else "kW"), "equip_id": r["equip_id"],
-                    "scale": kind[1], "log_id": links.get(int(r["id"]))})
+        out.append({"source": "point", "id": int(r["id"]), "name": r["name"], **c, "equip_id": r["equip_id"],
+                    "log_id": links.get(int(r["id"]))})
     for r in conn.execute("SELECT id, name, description FROM trendlogs WHERE point_id IS NULL AND present=1 ORDER BY name, id"):
-        kind = _history_kind(r["name"], r["description"])
-        if kind is None:
+        c = classify(r["name"], r["description"] or "", history=True)
+        if c is None:
             continue
-        out.append({"source": "history", "id": int(r["id"]), "name": r["name"], "kind": kind[0],
-                    "units": "kWh" if kind[0] == "energy" else "kW", "equip_id": None,
-                    "scale": kind[1], "log_id": int(r["id"])})
+        out.append({"source": "history", "id": int(r["id"]), "name": r["name"], **c, "equip_id": None,
+                    "log_id": int(r["id"])})
     return out
 
 
@@ -280,9 +535,13 @@ def _rows(conn: sqlite3.Connection, meter: dict, start: float, end: float, use_h
     return [(t, v * scale) for t, v in rows]
 
 
-def _counter_segments(rows: list[tuple[float, float]], s: dict, tz, notes: list[str]) -> list[tuple[float, float, float, bool]]:
-    """(a, b, kWh, covered) spans from a cumulative counter."""
+def _counter_segments(rows: list[tuple[float, float]], s: dict, meter: dict, tz,
+                      notes: list[str]) -> list[tuple[float, float, float, bool]]:
+    """(a, b, amount, covered) spans from a cumulative counter."""
     stale_s = float(s["stale_min"]) * 60.0
+    unit, rate_unit = meter["unit"], meter["rate_unit"]
+    typical = "demand" if meter["commodity"] in ("electricity", "thermal") else "flow"
+    factor = float(s.get(f"spike_factor_{meter['commodity']}") or s["spike_factor"])
     spans = []  # [a, b, inc, kind]
     for (t0, v0), (t1, v1) in itertools.pairwise(rows):
         if t1 <= t0:
@@ -294,15 +553,15 @@ def _counter_segments(rows: list[tuple[float, float]], s: dict, tz, notes: list[
         else:
             spans.append([t0, t1, max(0.0, v1), "reset"])
     rates = [inc / (b - a) * 3600.0 for a, b, inc, k in spans if k == "up" and inc > 0]
-    median_kw = statistics.median(rates) if rates else 0.0
-    limit = float(s["spike_factor"]) * median_kw
+    median = statistics.median(rates) if rates else 0.0
+    limit = factor * median
     out: list[tuple[float, float, float, bool]] = []
     resets: list[float] = []
     bad_resets: list[float] = []
     spikes: list[tuple[float, float]] = []
     for a, b, inc, kind in spans:
-        kw = inc / (b - a) * 3600.0
-        if median_kw > 0 and kw > limit:
+        rate = inc / (b - a) * 3600.0
+        if median > 0 and rate > limit:
             if kind == "reset":
                 bad_resets.append(b)
             else:
@@ -321,34 +580,40 @@ def _counter_segments(rows: list[tuple[float, float]], s: dict, tz, notes: list[
                      f"to be a fresh count (first {when(bad_resets[0])}); those intervals were left out.")
     if spikes:
         notes.append(f"Ignored {len(spikes)} counter jump{'s' if len(spikes) != 1 else ''} of more than "
-                     f"{float(s['spike_factor']):g}x the typical demand of {median_kw:.1f} kW (first {when(spikes[0][0])}, "
-                     f"{spikes[0][1]:,.1f} kWh); likely a meter glitch or replacement.")
+                     f"{factor:g}x the typical {typical} of {median:.1f} {rate_unit} (first {when(spikes[0][0])}, "
+                     f"{spikes[0][1]:,.1f} {unit}); likely a meter glitch or replacement.")
     return out
 
 
-def _power_segments(rows: list[tuple[float, float]], s: dict, end: float) -> tuple[list[tuple[float, float, float, bool]], int]:
-    """(spans, number of held values cut short at stale_min) from a kW step series."""
+def _rate_segments(rows: list[tuple[float, float]], s: dict, end: float) -> list[tuple[float, float, float, bool]]:
+    """Spans from a rate step series (rate per hour), each value held at most stale_min."""
     stale_s = float(s["stale_min"]) * 60.0
     out: list[tuple[float, float, float, bool]] = []
-    cut = 0
     for i, (t, v) in enumerate(rows):
         nxt = rows[i + 1][0] if i + 1 < len(rows) else end
         b = min(nxt, t + stale_s, end)
-        if t + stale_s < min(nxt, end):
-            cut += 1
         if b > t:
             out.append((t, b, v * (b - t) / 3600.0, True))
-    return out, cut
+    return out
 
 
 # ----------------------------------------------------------------- one meter
+LEGACY = ("total_kwh", "occupied_kwh", "after_hours_kwh", "peak_kw", "baseload_kw")
+
+
 def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar, start: float, end: float) -> dict:
     tz = cal.tz
     notes: list[str] = []
-    out = {k: meter[k] for k in ("source", "id", "name", "kind", "units", "equip_id")}
-    out.update({"total_kwh": None, "occupied_kwh": None, "after_hours_kwh": None, "after_hours_pct": None,
-                "peak_kw": None, "peak_ts": None, "peak_at": None, "baseload_kw": None, "cost": None,
-                "data_coverage_pct": 0.0, "days": [], "notes": notes})
+    out = {k: meter[k] for k in ("source", "id", "name", "kind", "units", "equip_id", "commodity", "service", "measure",
+                                 "unit", "rate_unit")}
+    out.update({k: None for k in LEGACY})
+    out.update({"total": None, "occupied": None, "after_hours": None, "after_hours_pct": None, "peak_rate": None,
+                "peak_ts": None, "peak_at": None, "baseload_rate": None, "cost": None, "data_coverage_pct": 0.0,
+                "days": [], "notes": notes})
+    elec = meter["commodity"] == "electricity"
+    if meter.get("assumed"):
+        notes.append(f"No units are configured on this {'point' if meter['source'] == 'point' else 'history'}; "
+                     f"assumed {meter['units']}.")
     use_history = meter["source"] == "history"
     rows = _rows(conn, meter, start, end, use_history)
     inside = [r for r in rows if start <= r[0] <= end]
@@ -358,11 +623,11 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
             rows, inside, use_history = hist, [r for r in hist if start <= r[0] <= end], True
             notes.append("No polled readings in the window; used the station history linked to this point.")
 
-    peaks: list[tuple[float, float]] = []  # (ts, kW) candidate peak samples (power meters)
-    if meter["kind"] == "energy":
-        segs = _counter_segments(rows, s, tz, notes)
+    peaks: list[tuple[float, float]] = []  # (ts, rate) candidate peak samples (rate meters)
+    if meter["measure"] == "counter":
+        segs = _counter_segments(rows, s, meter, tz, notes)
     else:
-        segs, _ = _power_segments([r for r in rows if r[0] <= end], s, end)
+        segs = _rate_segments([r for r in rows if r[0] <= end], s, end)
         stale_s = float(s["stale_min"]) * 60.0
         pre = [r for r in rows if r[0] < start]
         if pre and start - pre[-1][0] <= stale_s:
@@ -371,14 +636,14 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
 
     # clip to the window
     clipped: list[tuple[float, float, float, bool]] = []
-    for a, b, kwh, cov in segs:
+    for a, b, amt, cov in segs:
         lo, hi = max(a, start), min(b, end)
         if hi > lo:
-            clipped.append((lo, hi, kwh * (hi - lo) / (b - a), cov))
+            clipped.append((lo, hi, amt * (hi - lo) / (b - a), cov))
 
-    # hour bins (epoch hours, as readings_hourly): [covered kWh, covered seconds]
+    # hour bins (epoch hours, as readings_hourly): [covered amount, covered seconds]
     hours: dict[int, list[float]] = {}
-    for a, b, kwh, cov in clipped:
+    for a, b, amt, cov in clipped:
         if not cov:
             continue
         h = int(a // 3600) * 3600
@@ -386,12 +651,12 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
             lo, hi = max(a, h), min(b, h + 3600)
             if hi > lo:
                 bin_ = hours.setdefault(h, [0.0, 0.0])
-                bin_[0] += kwh * (hi - lo) / (b - a)
+                bin_[0] += amt * (hi - lo) / (b - a)
                 bin_[1] += hi - lo
             h += 3600
 
-    # power meters: hours with no raw readings at all fall back to the stored hourly rollup
-    if meter["kind"] == "power" and not use_history:
+    # rate points: hours with no raw readings at all fall back to the stored hourly rollup
+    if meter["measure"] == "rate" and not use_history:
         rolled = 0
         for r in conn.execute("SELECT hour_ts, vavg, vmax FROM readings_hourly WHERE point_id=? AND hour_ts>? AND hour_ts<? "
                               "AND n>0 AND vavg IS NOT NULL ORDER BY hour_ts", (meter["id"], start - 3600, end)):
@@ -401,9 +666,9 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
             lo, hi = max(float(h), start), min(h + 3600.0, end)
             if hi <= lo:
                 continue
-            kw = float(r["vavg"]) * float(meter["scale"])
-            clipped.append((lo, hi, kw * (hi - lo) / 3600.0, True))
-            hours[h] = [kw * (hi - lo) / 3600.0, hi - lo]
+            rate = float(r["vavg"]) * float(meter["scale"])
+            clipped.append((lo, hi, rate * (hi - lo) / 3600.0, True))
+            hours[h] = [rate * (hi - lo) / 3600.0, hi - lo]
             if r["vmax"] is not None:
                 peaks.append((max(float(h), start), float(r["vmax"]) * float(meter["scale"])))
             rolled += 1
@@ -412,69 +677,81 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
                          f"came from the stored hourly averages.")
 
     covered = sum(b - a for a, b, _, cov in clipped if cov)
-    window_s = end - start
-    out["data_coverage_pct"] = _r(min(100.0, covered / window_s * 100.0), 1)
+    out["data_coverage_pct"] = _r(min(100.0, covered / (end - start) * 100.0), 1)
     if not clipped or (not any(cov for *_, cov in clipped) and not any(k for _, _, k, _ in clipped)):
         notes.append("No data in the window.")
         return out
 
     # days and occupied / after-hours
-    days = [{"kwh": 0.0, "occ": 0.0, "cov": 0.0, "peak": None, "peak_ts": None} for _ in cal.days]
+    days = [{"amt": 0.0, "occ": 0.0, "cov": 0.0, "peak": None, "peak_ts": None} for _ in cal.days]
     occupied = 0.0
     total = 0.0
-    for a, b, kwh, cov in clipped:
-        rate = kwh / (b - a)
-        total += kwh
+    for a, b, amt, cov in clipped:
+        rate = amt / (b - a)
+        total += amt
         for i, secs, occ_s in cal.split(a, b):
-            days[i]["kwh"] += rate * secs
+            days[i]["amt"] += rate * secs
             days[i]["occ"] += rate * occ_s
             if cov:
                 days[i]["cov"] += secs
             occupied += rate * occ_s
 
-    # hourly average kW, peak and baseload
+    # hourly average rate, peak and baseload
     hourly: list[tuple[int, float]] = []
     for h, (e, cov_s) in sorted(hours.items()):
         span = min(h + 3600.0, end) - max(float(h), start)
         if span >= 900 and cov_s >= 0.5 * span:
             hourly.append((h, e / cov_s * 3600.0))
-    if meter["kind"] == "energy":
-        peaks = [(float(h), kw) for h, kw in hourly]
-    for t, kw in peaks:
+    if meter["measure"] == "counter":
+        peaks = [(float(h), v) for h, v in hourly]
+    for t, v in peaks:
         i = cal.day_index(t)
-        if 0 <= i < len(days) and (days[i]["peak"] is None or kw > days[i]["peak"]):
-            days[i]["peak"], days[i]["peak_ts"] = kw, t
+        if 0 <= i < len(days) and (days[i]["peak"] is None or v > days[i]["peak"]):
+            days[i]["peak"], days[i]["peak_ts"] = v, t
     if peaks:
         pt, pk = max(peaks, key=lambda x: (x[1], -x[0]))
-        out.update(peak_kw=_r(pk), peak_ts=pt, peak_at=db.iso(pt, tz))
-    out["baseload_kw"] = _r(_percentile([kw for _, kw in hourly], s["baseload_percentile"]))
+        out.update(peak_rate=_r(pk), peak_ts=pt, peak_at=db.iso(pt, tz))
+    out["baseload_rate"] = _r(_percentile([v for _, v in hourly], s["baseload_percentile"]))
 
     after = total - occupied
-    out.update(total_kwh=_r(total), occupied_kwh=_r(occupied), after_hours_kwh=_r(after),
+    out.update(total=_r(total), occupied=_r(occupied), after_hours=_r(after),
                after_hours_pct=_r(after / total * 100.0, 1) if total > 0 else None,
-               cost=_cost(s, total, after))
+               cost=_cost(s, _rate_key(s, meter), total, after))
     for (d, d0, d1, _), x in zip(cal.days, days, strict=True):
-        out["days"].append({
-            "date": d.isoformat(), "kwh": _r(x["kwh"]), "occupied_kwh": _r(x["occ"]), "after_hours_kwh": _r(x["kwh"] - x["occ"]),
-            "peak_kw": _r(x["peak"]), "peak_at": db.iso(x["peak_ts"], tz) if x["peak_ts"] is not None else None,
-            "coverage_pct": _r(x["cov"] / (min(d1, end) - max(d0, start)) * 100.0, 1),
-            "partial": d0 < start or d1 > end,
-        })
+        day = {"date": d.isoformat(), "total": _r(x["amt"]), "occupied": _r(x["occ"]), "after_hours": _r(x["amt"] - x["occ"]),
+               "peak_rate": _r(x["peak"]), "peak_at": db.iso(x["peak_ts"], tz) if x["peak_ts"] is not None else None,
+               "coverage_pct": _r(x["cov"] / (min(d1, end) - max(d0, start)) * 100.0, 1),
+               "partial": d0 < start or d1 > end}
+        if elec:
+            day.update(kwh=day["total"], occupied_kwh=day["occupied"], after_hours_kwh=day["after_hours"], peak_kw=day["peak_rate"])
+        out["days"].append(day)
+    if elec:
+        out.update(total_kwh=out["total"], occupied_kwh=out["occupied"], after_hours_kwh=out["after_hours"],
+                   peak_kw=out["peak_rate"], baseload_kw=out["baseload_rate"])
+    if meter["commodity"] == "thermal":
+        out.update(total_kwh_equiv=_r(total / KBTU_PER_KWH), total_gj=_r(total / KBTU_PER_GJ))
+    hv = s.get("gas_kbtu_per_m3")
+    if meter["commodity"] == "gas" and hv:
+        if meter["unit"] == "therms":
+            out["approx_m3"] = _r(total * KBTU_PER_THERM / float(hv))
+        else:
+            out["approx_therms"] = _r(total * float(hv) / KBTU_PER_THERM)
 
     # gaps
-    gaps = _gaps(clipped, start, end, float(s["stale_min"]) * 60.0)
+    gaps = _gaps(clipped, start, end)
     if gaps:
         lost = sum(b - a for a, b in gaps)
         longest = max(gaps, key=lambda g: g[1] - g[0])
         spread = any(k > 0 and not c for _, _, k, c in clipped)
         what = ("the meter's count across a gap was spread evenly over it" if spread
-                else "no energy is counted for that time")
+                else ("no energy is counted for that time" if meter["commodity"] in ("electricity", "thermal")
+                      else "no use is counted for that time"))
         notes.append(f"{len(gaps)} gap{'s' if len(gaps) != 1 else ''} in the data totalling {_fmt_h(lost)} "
                      f"(longest {_fmt_h(longest[1] - longest[0])}, from {_when(db.iso(longest[0], tz))}); {what}.")
     return out
 
 
-def _gaps(clipped: list[tuple[float, float, float, bool]], start: float, end: float, min_gap: float) -> list[tuple[float, float]]:
+def _gaps(clipped: list[tuple[float, float, float, bool]], start: float, end: float) -> list[tuple[float, float]]:
     """Uncovered spans of the window, merged; spans under a minute are ignored."""
     cov = sorted((a, b) for a, b, _, c in clipped if c)
     gaps: list[tuple[float, float]] = []
@@ -488,21 +765,17 @@ def _gaps(clipped: list[tuple[float, float, float, bool]], start: float, end: fl
     return [g for g in gaps if g[1] - g[0] >= 60.0]
 
 
-def _cost(s: dict, total: float, after: float) -> dict | None:
-    rate = s.get("rate_per_kwh")
-    if rate is None:
-        return None
-    rate = float(rate)
-    return {"currency": s["currency"], "rate_per_kwh": rate, "total": round(total * rate, 2),
-            "after_hours": round(after * rate, 2)}
-
-
 # -------------------------------------------------------------------- API
-def summary(conn: sqlite3.Connection, settings: dict, start_ts: float, end_ts: float, tz, *, meter: str | None = None) -> dict:
-    """Energy use per meter over [start_ts, end_ts], with day boundaries and occupied hours in tz.
+def summary(conn: sqlite3.Connection, settings: dict, start_ts: float, end_ts: float, tz, *, meter: str | None = None,
+            commodity: str | None = None) -> dict:
+    """Utility use per meter over [start_ts, end_ts], with day boundaries and occupied hours in tz.
 
     settings is the cfg["energy"] dict; missing keys take the defaults. tz is a tzinfo (or an IANA
     name). meter limits the result to meters with that name or on that equip id (case-insensitive).
+    commodity limits it to electricity, thermal (or heating / cooling), gas, water or steam.
+
+    totals keeps the electricity figures at its top level (kwh, after_hours_kwh, cost, meters...) as
+    before, and has every commodity under totals["by_commodity"]; it is None when no meter has data.
     """
     if isinstance(tz, str):
         from zoneinfo import ZoneInfo
@@ -520,6 +793,17 @@ def summary(conn: sqlite3.Connection, settings: dict, start_ts: float, end_ts: f
     cal = Calendar(s, tz, start, end)
     result["window"]["occupied"] = cal.describe(s)
     meters = find_meters(conn)
+    if commodity:
+        key = commodity.strip().lower()
+        if key in ("heating", "cooling"):
+            meters = [m for m in meters if m["commodity"] == "thermal" and m["service"] == key]
+        elif key in COMMODITIES:
+            meters = [m for m in meters if m["commodity"] == key]
+        else:
+            notes.append(f"Unknown commodity {commodity!r}; use one of {', '.join(COMMODITIES)}, heating or cooling.")
+            meters = []
+        if key in COMMODITIES + ("heating", "cooling") and not meters:
+            notes.append(f"No {key} meters found.")
     if meter:
         key = meter.strip().lower()
         picked = [m for m in meters if m["name"].lower() == key or (m["equip_id"] or "").lower() == key]
@@ -527,45 +811,103 @@ def summary(conn: sqlite3.Connection, settings: dict, start_ts: float, end_ts: f
             names = ", ".join(m["name"] for m in meters) or "none found"
             notes.append(f"No meter is named {meter!r} or belongs to equip {meter!r}. Meters: {names}.")
         meters = picked
-    elif not meters:
-        notes.append("No electrical meters found: no kW / kWh points and no station history named like a meter.")
+    elif not meters and not commodity:
+        notes.append("No utility meters found: no kW / kWh, BTU, gas, water or steam points and no station history named "
+                     "like a meter.")
     result["meters"] = [_meter_summary(conn, m, s, cal, start, end) for m in meters]
     result["totals"] = _totals(result["meters"], s, notes)
     return result
 
 
 def _totals(meters: list[dict], s: dict, notes: list[str]) -> dict | None:
-    with_data = [m for m in meters if m["total_kwh"] is not None]
-    energy = [m for m in with_data if m["kind"] == "energy"]
-    counted: list[dict] = []
     for m in meters:
+        m.setdefault("commodity", "electricity")
+        m.setdefault("service", None)
+        m.setdefault("unit", "kWh")
+        m.setdefault("rate_unit", "kW")
+        m.setdefault("measure", "counter" if m.get("kind") == "energy" else "rate")
+        if m.get("total") is None and m.get("total_kwh") is not None:  # a legacy-shaped meter dict
+            m["total"], m["after_hours"] = m["total_kwh"], m["after_hours_kwh"]
         m["in_totals"] = False
+    with_data = [m for m in meters if m.get("total") is not None]
+    counters = [m for m in with_data if m["measure"] == "counter"]
+    counted: list[dict] = []
     for m in with_data:
-        if m["kind"] == "power":
-            twin = next((e for e in energy if (m["equip_id"] and e["equip_id"] == m["equip_id"])
-                         or (e["equip_id"] == m["equip_id"] and _stem(e["name"]) == _stem(m["name"]))), None)
+        if m["measure"] == "rate":
+            twin = next((e for e in counters if e["commodity"] == m["commodity"] and e["service"] == m["service"]
+                         and ((m["equip_id"] and e["equip_id"] == m["equip_id"])
+                              or (e["equip_id"] == m["equip_id"] and _stem(e["name"]) == _stem(m["name"])))), None)
             if twin is not None:
                 where = f"on the same equipment ({m['equip_id']})" if m["equip_id"] else "for the same meter"
-                notes.append(f"{m['name']} (kW) is left out of the totals: {twin['name']} (kWh counter) {where} "
-                             f"already counts that energy.")
+                elec = m["commodity"] == "electricity"
+                which = "totals" if elec else f"{GROUP_LABEL[_group_key(m)].lower()} totals"
+                what = "energy" if m["commodity"] in ("electricity", "thermal") else m["commodity"]
+                notes.append(f"{m['name']} ({m['rate_unit']}) is left out of the {which}: {twin['name']} "
+                             f"({twin['unit']} counter) {where} already counts that {what}.")
                 continue
         m["in_totals"] = True
         counted.append(m)
     if not counted:
         return None
-    total = sum(m["total_kwh"] for m in counted)
-    after = sum(m["after_hours_kwh"] for m in counted)
-    if len(counted) > 1:
-        notes.append(f"The totals add {len(counted)} meters together; if one is a sub-meter of another, "
-                     f"its energy is counted twice.")
-    return {"kwh": _r(total), "occupied_kwh": _r(total - after), "after_hours_kwh": _r(after),
-            "after_hours_pct": _r(after / total * 100.0, 1) if total > 0 else None,
-            "cost": _cost(s, total, after), "meters": [m["name"] for m in counted]}
+    hv = s.get("gas_kbtu_per_m3")
+    groups: dict[str, list[tuple[dict, float]]] = {}
+    for m in counted:
+        g = _group_key(m)
+        if g == "gas_therms" and hv:
+            groups.setdefault("gas", []).append((m, KBTU_PER_THERM / float(hv)))  # therms -> approximate m³
+        else:
+            groups.setdefault(g, []).append((m, 1.0))
+    by: dict[str, dict] = {}
+    for g in GROUP_ORDER:
+        members = groups.get(g)
+        if not members:
+            continue
+        first = members[0][0]
+        total = sum(m["total"] * f for m, f in members)
+        after = sum(m["after_hours"] * f for m, f in members)
+        # the group's cost is the sum of its meters' costs, so the report adds up to the cent
+        keys = {_rate_key(s, m) for m, _ in members}
+        cost = None
+        if None not in keys and all(m.get("cost") for m, _ in members):
+            cost = {"currency": s["currency"]}
+            if len(keys) == 1:
+                k = next(iter(keys))
+                cost[k] = float(s[k])
+            cost.update(total=round(sum(m["cost"]["total"] for m, _ in members), 2),
+                        after_hours=round(sum(m["cost"]["after_hours"] for m, _ in members), 2))
+        elif len(keys) == 1 and None not in keys:  # legacy-shaped meter dicts carry no cost of their own
+            cost = _cost(s, keys.pop(), total, after)
+        unit = "m³" if g == "gas" else first["unit"]
+        grp = {"commodity": first["commodity"], "service": first["service"] if first["commodity"] == "thermal" else None,
+               "unit": unit, "total": _r(total), "occupied": _r(total - after), "after_hours": _r(after),
+               "after_hours_pct": _r(after / total * 100.0, 1) if total > 0 else None, "cost": cost,
+               "meters": [m["name"] for m, _ in members]}
+        if first["commodity"] == "thermal":
+            grp.update(kwh_equiv=_r(total / KBTU_PER_KWH), gj=_r(total / KBTU_PER_GJ))
+        if any(f != 1.0 for _, f in members):
+            grp["approximate"] = True
+            notes.append(f"Gas metered in therms is added to the m³ total at {float(hv):g} kBTU per m³ (approximate).")
+        by[g] = grp
+        if len(members) > 1:
+            label = "The totals" if g == "electricity" else f"The {GROUP_LABEL[g].lower()} totals"
+            what = "energy" if first["commodity"] in ("electricity", "thermal") else "use"
+            notes.append(f"{label} add {len(members)} meters together; if one is a sub-meter of another, "
+                         f"its {what} is counted twice.")
+    e = by.get("electricity")
+    legacy = {"kwh": e["total"] if e else None, "occupied_kwh": e["occupied"] if e else None,
+              "after_hours_kwh": e["after_hours"] if e else None, "after_hours_pct": e["after_hours_pct"] if e else None,
+              "cost": e["cost"] if e else None, "meters": e["meters"] if e else []}
+    return {**legacy, "by_commodity": by}
 
 
 # ---------------------------------------------------------------- summary
-def _kwh(x: float | None) -> str:
-    return "-" if x is None else f"{x:,.1f} kWh"
+def _num(x: float, unit: str) -> str:
+    """Small volumes (water in m³) need two decimals to mean anything."""
+    return f"{x:,.2f}" if abs(x) < 100 and unit.split("/")[0] in ("m³", "therms") else f"{x:,.1f}"
+
+
+def _qty(x: float | None, unit: str) -> str:
+    return "-" if x is None else f"{_num(x, unit)} {unit}"
 
 
 def _money(cost: dict | None, key: str = "total") -> str:
@@ -574,57 +916,93 @@ def _money(cost: dict | None, key: str = "total") -> str:
     return f"${cost[key]:,.2f} {cost['currency']}"
 
 
-def _when(iso_text: str | None) -> str:
-    if not iso_text:
-        return ""
-    return datetime.fromisoformat(iso_text).strftime("%a %b %d %H:%M")
+def _extra(m: dict) -> str:
+    """Other views of a total: kWh-equivalent and GJ for thermal, approximate m³ / therms for gas."""
+    if m.get("total_kwh_equiv") is not None:
+        return f" ({m['total_kwh_equiv']:,.1f} kWh eq, {m['total_gj']:,.2f} GJ)"
+    if m.get("kwh_equiv") is not None:
+        return f" ({m['kwh_equiv']:,.1f} kWh eq, {m['gj']:,.2f} GJ)"
+    if m.get("approx_m3") is not None:
+        return f" (about {m['approx_m3']:,.1f} m³)"
+    if m.get("approx_therms") is not None:
+        return f" (about {m['approx_therms']:,.1f} therms)"
+    return ""
 
 
 def summarize(result: dict) -> str:
-    """A short Markdown summary of a summary() result."""
+    """A short Markdown summary of a summary() result, grouped by commodity."""
     w = result.get("window", {})
     lines = [f"**Energy window:** {_when(w.get('start'))} to {_when(w.get('end'))} ({w.get('tz')})"]
     if w.get("occupied"):
         lines.append(f"Occupied hours: {w['occupied']}. Anything outside those hours counts as after hours.")
     lines.append("")
     meters = result.get("meters", [])
-    tot = result.get("totals")
-    if tot and len(tot["meters"]) > 1:
-        cost = f", cost {_money(tot['cost'])} ({_money(tot['cost'], 'after_hours')} after hours)" if tot.get("cost") else ""
-        pct = "" if tot["after_hours_pct"] is None else f" ({tot['after_hours_pct']:g}%)"
-        lines += [f"**Total ({', '.join(tot['meters'])}):** {_kwh(tot['kwh'])}, of which "
-                  f"{_kwh(tot['after_hours_kwh'])}{pct} after hours{cost}.", ""]
+    by = (result.get("totals") or {}).get("by_commodity", {})
     if not meters:
         lines.append("No meter data to show.")
     short = (w.get("hours") or 0) <= 14 * 24
+    grouped: dict[str, list[dict]] = {}
     for m in meters:
-        what = "kWh counter" if m["kind"] == "energy" else "kW demand"
-        src = ", station history" if m["source"] == "history" else ""
-        equip = f", {m['equip_id']}" if m["equip_id"] else ""
-        left_out = " - not in the totals" if m["total_kwh"] is not None and not m.get("in_totals", True) else ""
-        lines.append(f"### {m['name']} ({what}{equip}{src}){left_out}")
-        if m["total_kwh"] is None:
-            lines.append("")
-            lines += [f"- {n}" for n in m["notes"]]
-            lines.append("")
+        grouped.setdefault(_group_key(m) if m.get("commodity") else "electricity", []).append(m)
+    for g in GROUP_ORDER:
+        if g not in grouped:
             continue
-        pct = "" if m["after_hours_pct"] is None else f" ({m['after_hours_pct']:g}%)"
-        peak = "-" if m["peak_kw"] is None else f"{m['peak_kw']:,.1f} kW {_when(m['peak_at'])}"
-        base = "-" if m["baseload_kw"] is None else f"{m['baseload_kw']:,.1f} kW"
-        lines += ["", "| Total | After hours | Peak demand | Baseload | Cost | Data |", "|---|---|---|---|---|---|",
-                  f"| {_kwh(m['total_kwh'])} | {_kwh(m['after_hours_kwh'])}{pct} | {peak} | {base} | {_money(m['cost'])} | "
-                  f"{m['data_coverage_pct']:g}% |", ""]
-        if short and m["days"]:
-            lines += ["| Day | kWh | Occupied | After hours | Peak kW |", "|---|---|---|---|---|"]
-            for d in m["days"]:
-                day = datetime.fromisoformat(d["date"]).strftime("%a %b %d") + (" (part)" if d["partial"] else "")
-                pk = "-" if d["peak_kw"] is None else f"{d['peak_kw']:,.1f}"
-                lines.append(f"| {day} | {d['kwh']:,.1f} | {d['occupied_kwh']:,.1f} | {d['after_hours_kwh']:,.1f} | {pk} |")
-            lines.append("")
-        lines += [f"- {n}" for n in m["notes"]]
-        if m["notes"]:
-            lines.append("")
+        ms = grouped[g]
+        unit, rate_unit = ms[0].get("unit", "kWh"), ms[0].get("rate_unit", "kW")
+        flow = ms[0].get("commodity", "electricity") in ("gas", "water", "steam")
+        lines += [f"## {GROUP_LABEL[g]}: {unit}, {'flow' if flow else 'demand'} in {rate_unit}", ""]
+        tot = by.get(g)
+        if tot and len(tot["meters"]) > 1:
+            cost = f", cost {_money(tot['cost'])} ({_money(tot['cost'], 'after_hours')} after hours)" if tot.get("cost") else ""
+            pct = "" if tot["after_hours_pct"] is None else f" ({tot['after_hours_pct']:g}%)"
+            approx = "about " if tot.get("approximate") else ""
+            lines += [f"**Total ({', '.join(tot['meters'])}):** {approx}{_qty(tot['total'], tot['unit'])}{_extra(tot)}, of which "
+                      f"{_qty(tot['after_hours'], tot['unit'])}{pct} after hours{cost}.", ""]
+        for m in ms:
+            _meter_md(m, lines, short, flow)
     lines += [f"- {n}" for n in result.get("notes", [])]
-    if any(m["baseload_kw"] is not None for m in meters):
-        lines += ["", "Baseload is the low end of the hourly average demand: the load that never switches off."]
+    if any(m.get("baseload_rate", m.get("baseload_kw")) is not None for m in meters):
+        lines += ["", "Baseload is the low end of the hourly average demand or flow: the load that never switches off."]
     return "\n".join(lines).rstrip() + "\n"
+
+
+def _meter_md(m: dict, lines: list[str], short: bool, flow: bool) -> None:
+    unit, rate_unit = m.get("unit", "kWh"), m.get("rate_unit", "kW")
+    counter = m.get("measure", "counter" if m.get("kind") == "energy" else "rate") == "counter"
+    what = f"{unit} counter" if counter else (f"{rate_unit} demand" if not flow else f"{rate_unit} flow")
+    same = ("kilowatt-hours", "kilowatts", "kilo-btus", "kilo-btus-per-hour", "cubic-meters", "cubic-meters-per-hour",
+            "kilograms", "kilograms-per-hour", "therms")
+    if m.get("units") and m["units"] not in (unit, rate_unit) + same:
+        what += f", read in {m['units']}"
+    src = ", station history" if m["source"] == "history" else ""
+    equip = f", {m['equip_id']}" if m["equip_id"] else ""
+    total = m.get("total", m.get("total_kwh"))
+    left_out = " - not in the totals" if total is not None and not m.get("in_totals", True) else ""
+    lines.append(f"### {m['name']} ({what}{equip}{src}){left_out}")
+    if total is None:
+        lines.append("")
+        lines += [f"- {n}" for n in m["notes"]]
+        lines.append("")
+        return
+    after, pct = m.get("after_hours", m.get("after_hours_kwh")), m["after_hours_pct"]
+    pct = "" if pct is None else f" ({pct:g}%)"
+    peak_v, base_v = m.get("peak_rate", m.get("peak_kw")), m.get("baseload_rate", m.get("baseload_kw"))
+    peak = "-" if peak_v is None else f"{_qty(peak_v, rate_unit)} {_when(m['peak_at'])}"
+    base = _qty(base_v, rate_unit)
+    head = "Peak flow" if flow else "Peak demand"
+    lines += ["", f"| Total | After hours | {head} | Baseload | Cost | Data |", "|---|---|---|---|---|---|",
+              f"| {_qty(total, unit)}{_extra(m)} | {_qty(after, unit)}{pct} | {peak} | {base} | {_money(m['cost'])} | "
+              f"{m['data_coverage_pct']:g}% |", ""]
+    if short and m["days"]:
+        lines += [f"| Day | {unit} | Occupied | After hours | Peak {rate_unit} |", "|---|---|---|---|---|"]
+        for d in m["days"]:
+            day = datetime.fromisoformat(d["date"]).strftime("%a %b %d") + (" (part)" if d["partial"] else "")
+            pv = d.get("peak_rate", d.get("peak_kw"))
+            pk = "-" if pv is None else _num(pv, rate_unit)
+            tv, ov = d.get("total", d.get("kwh")), d.get("occupied", d.get("occupied_kwh"))
+            av = d.get("after_hours", d.get("after_hours_kwh"))
+            lines.append(f"| {day} | {_num(tv, unit)} | {_num(ov, unit)} | {_num(av, unit)} | {pk} |")
+        lines.append("")
+    lines += [f"- {n}" for n in m["notes"]]
+    if m["notes"]:
+        lines.append("")

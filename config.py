@@ -144,6 +144,14 @@ DEFAULTS: dict[str, Any] = {
         "occupied_start": "07:00",
         "occupied_end": "18:00",
         "rate_per_kwh": None,  # e.g. 0.11 for an estimated cost
+        "rate_per_kbtu": None,  # thermal, both services (heating/cooling below override it)
+        "rate_per_kbtu_heating": None,
+        "rate_per_kbtu_cooling": None,
+        "rate_per_m3_gas": None,
+        "rate_per_therm": None,
+        "rate_per_m3_water": None,
+        "rate_per_kg_steam": None,
+        "gas_kbtu_per_m3": None,  # heat content, to relate therms and m³ (about 36.6 for natural gas)
         "currency": "CAD",
         "baseload_percentile": 10,
     },

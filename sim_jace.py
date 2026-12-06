@@ -93,7 +93,16 @@ EXTRA_POINTS = [
     ("EF1_Sts", "BI", 12, None, 0, "Exhaust fan status", False, 0.0),        # follows EF1_Cmd after 2 s
     ("Main_kW", "AI", 44, "kilowatts", 85.0, "Main electrical demand", False, 8.0),
     ("Main_kWh", "AI", 45, "kilowattHours", 152340.0, "Main electrical energy", False, 0.0),  # counts up
+    # utility meters: a chilled-water BTU meter (tons and ton-hours), a heating-water BTU meter,
+    # gas and domestic water totalizers. They count up; the loop flow and supply temperature are not meters.
+    ("CHW_BTU_Tons", "AI", 46, "tonsRefrigeration", 42.0, "Chilled water BTU meter load", False, 4.0),
+    ("CHW_BTU_TonHr", "AI", 47, "tonHours", 88210.0, "Chilled water BTU meter energy", False, 0.0),
+    ("HW_BTU_kBTU", "AI", 48, "kiloBtus", 5120400.0, "Heating water BTU meter energy", False, 0.0),
+    ("Gas_Meter_m3", "AI", 49, "cubicMeters", 31877.0, "Natural gas meter", False, 0.0),
+    ("DCW_Meter_m3", "AI", 50, "cubicMeters", 9421.0, "Domestic cold water meter", False, 0.0),
 ]
+# totalizers that count up every tick: name -> amount added per 2 s
+TOTALIZERS = {"HW_BTU_kBTU": 0.9, "Gas_Meter_m3": 0.004, "DCW_Meter_m3": 0.0012}
 ALARM_ALWAYS = {"RTU2_Filter_DP"}
 ALARM_WINDOW = {"RTU2_ZNT": (8.0, 30.0)}  # in alarm from 8 s to 30 s after start
 FAULT_ALWAYS = {"RTU2_OAT"}
@@ -405,6 +414,10 @@ async def main() -> None:
                 # the exhaust fan proves about 2 s after its command changes
                 kw, kwh = by_name["Main_kW"], by_name["Main_kWh"]
                 kwh.presentValue = round(float(kwh.presentValue) + float(kw.presentValue) * 2.0 / 3600.0, 3)
+                tons, tonhr = by_name["CHW_BTU_Tons"], by_name["CHW_BTU_TonHr"]
+                tonhr.presentValue = round(float(tonhr.presentValue) + float(tons.presentValue) * 2.0 / 3600.0, 4)
+                for name, step in TOTALIZERS.items():
+                    by_name[name].presentValue = round(float(by_name[name].presentValue) + step, 4)
                 cmd, sts = by_name["EF1_Cmd"], by_name["EF1_Sts"]
                 if str(cmd.presentValue) != str(sts.presentValue):
                     ef_changed.append(time.time())
