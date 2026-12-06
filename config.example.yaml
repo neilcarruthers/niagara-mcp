@@ -1,6 +1,9 @@
 # niagara-mcp configuration.
 # Copy to config.yaml and fill in the values marked CHANGE ME.
 # Anything left out falls back to the defaults in config.py.
+#
+# This file describes one station. For several JACEs or other BACnet/IP controllers,
+# see the "stations:" example at the bottom.
 
 site:
   id: my-site                           # CHANGE ME: short id used in tags and exports
@@ -54,6 +57,32 @@ writes:
   allowlist:
     MCP_Test_SP: {min: 15, max: 28}
     MCP_Test_Cmd: {}
+  # BACnet Schedule objects Claude may edit (one day at a time, two-step confirm, audited).
+  # {} allows any value of the schedule's own type; "values" limits them.
+  schedules: {}
+  #   Occ_Sched_AHU1: {}
+  #   ZN_SP_Sched: {values: [18, 19, 20, 21, 22]}
+  max_periods_per_day: 6
+
+# Alarms are tracked from each point's status flags (in-alarm, fault) on every poll.
+alarms:
+  enabled: true
+  retention_days: 365
+
+# BACnet Schedule objects in the export table are read at each discovery.
+schedules:
+  enabled: true
+
+# Fault detection rules (run_fault_checks, building_report). Leads for a technician, not diagnoses.
+fdd:
+  window_hours: 24
+  min_duration_min: 15                # a condition must last this long to be reported
+  sample_min: 5
+  valve_open_pct: 10.0                # heating and cooling valves both above this = simultaneous heating/cooling
+  flatline_hours: 6                   # a sensor unchanged this long = possibly stuck
+  max_starts_per_hour: 6              # more starts than this = short cycling
+  temp_c_range: [-45.0, 130.0]
+  humidity_range: [0.0, 100.0]
 
 tagging:
   exclude:
@@ -72,3 +101,25 @@ nhaystack:
   user: null
   password_env: NHAYSTACK_PASSWORD    # the password is read from this environment variable
   resync_hours: 0                     # 0 = manual only (use the import_niagara_tags tool)
+
+# ---------------------------------------------------------------------------------------
+# Several stations: one Claude Desktop setup, one poller and one database per station.
+# Everything above becomes the shared defaults; each station overrides what differs.
+# Each station gets data/<name>.db, audit.<name>.log, reports/<name>/ and its own local
+# UDP port (local_port + its position in the list) unless you set them.
+# Run one poller per station: run_poller.bat office / install_poller_task.ps1 -All
+# Read tools take an optional station argument (default: the first station); tools that
+# write must name the station. Each station must set its own address, and write allowlists
+# (writes.allowlist, writes.schedules) go under each station, never at the top level:
+# move the allowlist above into the station it belongs to.
+#
+# stations:
+#   office:
+#     site: {name: Head Office}
+#     bacnet: {jace_address: 192.168.1.140, jace_device_instance: 1000}
+#   plant:
+#     kind: bacnet                    # any BACnet/IP controller, not a JACE (no health points)
+#     site: {name: Central Plant}
+#     bacnet: {device_address: 192.168.1.60, device_instance: 2001}
+#     writes:
+#       allowlist: {CHW_SP: {min: 5, max: 10}}

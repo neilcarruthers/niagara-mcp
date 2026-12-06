@@ -226,6 +226,22 @@ def export_brick(conn: sqlite3.Connection, cfg, validate: bool = True) -> dict:
     return result
 
 
+def export_s223(conn: sqlite3.Connection, cfg) -> dict:
+    """ASHRAE 223P model as Turtle. Validation is slow (minutes), so it runs from the command line:
+    python s223.py validate <file>."""
+    import s223
+
+    cov = quality.coverage(conn)
+    st = conn.execute("SELECT device_instance FROM poller_status WHERE id=1").fetchone()
+    inst = (st["device_instance"] if st else None) or cfg["bacnet"].get("jace_device_instance")
+    path = _path(cfg, "s223", "ttl", cov["complete"])
+    result = s223.export(conn, path, base_uri=f"urn:niagara-mcp:{cfg['site']['id']}#", site_name=cfg["site"]["name"],
+                         device_instance=inst, write_priority=cfg.write_priority)
+    result["complete"] = cov["complete"]
+    result["validate_with"] = f"python s223.py validate \"{path}\"  (downloads the 223P ontology on first use)"
+    return result
+
+
 def shacl_validate(ttl_path: str | Path) -> dict:
     """Validate a Brick .ttl against the Brick ontology's SHACL shapes.
 

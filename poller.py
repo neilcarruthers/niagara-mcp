@@ -23,6 +23,7 @@ from typing import Any
 
 import db
 import overrides
+import schedules as sched
 import trendlog
 from bacnet_client import OBJ_SHORT, BacnetClient, BacnetError, ObjectMeta
 from config import Config, load_config
@@ -52,6 +53,13 @@ class Poller:
         self._discover_now = asyncio.Event()
         self._sync_now = asyncio.Event()
         self._log_count: dict[int, int] = {}  # records per request that each history accepts
+        self.alarms_on = bool(self.cfg["alarms"].get("enabled", True))
+        # (point_id, kind) -> alarms.id of each alarm still open
+        self.open_alarms: dict[tuple[int, str], int] = {
+            (r["point_id"], r["kind"]): r["id"]
+            for r in self.conn.execute("SELECT id, point_id, kind FROM alarms WHERE end_ts IS NULL")
+        }
+        self._new_alarms: list[tuple[int, str, int]] = []  # (alarms.id, object_type, instance) awaiting event-state
 
     # -------------------------------------------------------------- status
     def _status(self, **fields: Any) -> None:
@@ -73,6 +81,7 @@ class Poller:
             everything = await self.client.object_list_all()
         objects = [(t, i) for t, i in everything if t in OBJ_SHORT]
         log_instances = [i for t, i in everything if t == "trend-log"]
+        schedule_instances = [i for t, i in everything if t == "schedule"]
         metas: list[ObjectMeta] = []
         for chunk in db.chunks(objects, int(self.cfg["poller"]["rpm_batch"])):
             async with self.io_lock:
@@ -118,11 +127,26 @@ class Poller:
                 if (row["object_type"], row["instance"]) not in seen:
                     self.conn.execute("UPDATE points SET present=0 WHERE id=?", (row["id"],))
                     gone += 1
+        # a point that left the export table cannot clear its alarm: close it at removal
+        removed = self.conn.execute(
+            "SELECT a.id, a.point_id, a.kind FROM alarms a JOIN points p ON p.id=a.point_id "
+            "WHERE a.end_ts IS NULL AND p.present=0").fetchall()
+        for r in removed:
+            self.conn.execute("UPDATE alarms SET end_ts=? WHERE id=?", (ts, r["id"]))
+            self.open_alarms.pop((r["point_id"], r["kind"]), None)
         self._status(last_discovery_ts=ts, device_instance=instance)
         self._set_online(True)
         summary = {"objects": len(metas), "added": added, "changed": changed, "removed": gone}
         if added or changed or gone:
             log.info("Discovery: %s", summary)
+        if self.cfg["schedules"].get("enabled", True):
+            try:
+                summary["schedules"] = await self._discover_schedules(schedule_instances)
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    raise
+                log.warning("Could not read the schedules: %s", exc.message)
+                summary["schedules"] = {"error": exc.message}
         if self.cfg["histories"].get("enabled"):
             try:
                 summary["histories"] = await self._discover_histories(log_instances, instance)
@@ -141,6 +165,128 @@ class Poller:
         except Exception:  # tagging must never take the poller down
             log.exception("Tagger failed")
         return summary
+
+    # ------------------------------------------------------------ schedules
+    def _store_schedule(self, data: dict, ts: float) -> int:
+        row = self.conn.execute("SELECT id FROM schedules WHERE instance=?", (data["instance"],)).fetchone()
+        values = (data["name"], data.get("description") or "", db.jd(data.get("present_value")),
+                  db.jd(data.get("schedule_default")), db.jd(data["weekly"]), data.get("exceptions"),
+                  db.jd(data.get("refs") or []), ts)
+        if row is None:
+            cur = self.conn.execute(
+                "INSERT INTO schedules(name, description, present_value, schedule_default, weekly, exceptions, "
+                "refs, read_ts, instance, present, error) VALUES (?,?,?,?,?,?,?,?,?,1,NULL)",
+                (*values, data["instance"]))
+            return int(cur.lastrowid)
+        self.conn.execute(
+            "UPDATE schedules SET name=?, description=?, present_value=?, schedule_default=?, weekly=?, "
+            "exceptions=?, refs=?, read_ts=?, present=1, error=NULL WHERE id=?", (*values, row["id"]))
+        return int(row["id"])
+
+    async def _discover_schedules(self, instances: list[int]) -> dict:
+        """Read every Schedule object in the export table into the schedules table."""
+        found = errors = 0
+        for inst in instances:
+            try:
+                async with self.io_lock:
+                    data = await self.client.read_schedule(inst)
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    raise
+                errors += 1
+                self.conn.execute(
+                    "INSERT INTO schedules(instance, name, present, error, read_ts) VALUES (?,?,1,?,?) "
+                    "ON CONFLICT(instance) DO UPDATE SET error=excluded.error, read_ts=excluded.read_ts, present=1",
+                    (inst, f"schedule:{inst}", exc.message, db.now()))
+                continue
+            with db.transaction(self.conn):
+                self._store_schedule(data, db.now())
+            found += 1
+        if instances:
+            placeholders = ",".join("?" * len(instances))
+            self.conn.execute(f"UPDATE schedules SET present=0 WHERE instance NOT IN ({placeholders})", tuple(instances))
+        else:
+            self.conn.execute("UPDATE schedules SET present=0")
+        return {"schedules": found, "errors": errors}
+
+    async def _schedule_command(self, cmd) -> dict:
+        payload = db.jl(cmd["payload"])
+        row = self.conn.execute("SELECT * FROM schedules WHERE id=?", (payload.get("schedule_id"),)).fetchone()
+        if row is None:
+            raise BacnetError("unknown_object", "That schedule is not in the database; run refresh_points.")
+        inst = int(row["instance"])
+        if cmd["kind"] == "read_schedule":
+            async with self.io_lock:
+                data = await self.client.read_schedule(inst)
+            with db.transaction(self.conn):
+                self._store_schedule(data, db.now())
+            return data
+
+        # ---- schedule_write: every rule is re-checked here, whatever the server decided
+        if not self.cfg["writes"].get("enabled", True):
+            raise BacnetError("refused", "Writes are turned off in config.yaml (writes.enabled).")
+        if row["name"] not in self.cfg.schedule_allowlist:
+            raise BacnetError("refused", f"{row['name']} is not in writes.schedules in config.yaml.")
+        day = int(payload["day"])
+        base = payload["base_weekly"]
+        if not (0 <= day <= 6) or len(base) != 7:
+            raise BacnetError("refused", "Malformed schedule change.")
+        entry = self.cfg.schedule_allowlist.get(row["name"]) or {}
+        # Rebuild the day from the request with the same rules the server used, against the
+        # schedule's own value type, so a row written straight into the database is refused too.
+        try:
+            periods = sched.build_day(
+                [{"time": p.get("time"), "value": None if p.get("type") == "null" else p.get("value")}
+                 for p in payload["periods"]],
+                sched.value_type(base, db.jl(row["schedule_default"], None)), entry,
+                int(self.cfg["writes"].get("max_periods_per_day", 6)))
+        except (sched.ScheduleError, AttributeError, TypeError) as exc:
+            raise BacnetError("refused", f"Schedule change refused: {exc}") from None
+        if not sched.same_day(periods, payload["periods"]):
+            raise BacnetError("refused", "Schedule change refused: the entries do not match the schedule's own types.")
+        async with self.io_lock:
+            live_name = await self.client.read_name("schedule", inst)
+            if live_name != row["name"]:
+                raise BacnetError("refused", f"schedule:{inst} is now named {live_name!r}, not {row['name']!r}. "
+                                  "Run refresh_points and propose the change again.")
+            live = await self.client.read_weekly(inst)
+            if not sched.same_week(live, base):
+                raise BacnetError("refused", f"{row['name']} was changed on the station after the preview was made. "
+                                  "Nothing was written; propose the change again from the current schedule.")
+            new_week = [list(d) for d in live]
+            new_week[day] = periods
+            db.audit(self.conn, "schedule_sending", actor="poller", obj=row["name"],
+                     old_value=sched.describe_day(live[day]), new_value=sched.describe_day(periods),
+                     reason=cmd["reason"], result="sending",
+                     detail={"command_id": cmd["id"], "day": sched.DAYS[day]}, log_path=self.cfg.audit_log_path)
+            try:
+                # only this day is re-encoded; the other six go back exactly as the station sent them
+                await self.client.write_weekly_day(inst, day, periods)
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    raise BacnetError("unconfirmed", f"The station did not acknowledge the write to {row['name']}, so "
+                                      "it may or may not have taken effect. Check it with get_schedule before "
+                                      "trying again.") from None
+                raise
+            try:
+                after = await self.client.read_schedule(inst)
+            except BacnetError as exc:
+                raise BacnetError("unconfirmed", f"{row['name']} was written, but reading it back failed ({exc.message}). "
+                                  "Check it with get_schedule before trying again.") from None
+        ok = sched.same_week(after["weekly"], new_week)
+        with db.transaction(self.conn):
+            self._store_schedule(after, db.now())
+            db.audit(self.conn, "schedule_change", actor="poller", obj=row["name"],
+                     old_value=sched.describe_day(live[day]), new_value=sched.describe_day(after["weekly"][day]),
+                     reason=cmd["reason"], result="ok" if ok else "readback_mismatch",
+                     detail={"command_id": cmd["id"], "day": sched.DAYS[day], "requested": periods},
+                     log_path=self.cfg.audit_log_path)
+        if not ok:
+            raise BacnetError("readback_mismatch", f"The station accepted the write, but {row['name']} reads back "
+                              f"{sched.describe_day(after['weekly'][day])} for {sched.DAYS[day].capitalize()}. "
+                              "Treat this as failed and check the schedule in Workbench.")
+        return {"written": True, "schedule": row["name"], "day": sched.DAYS[day],
+                "before": live[day], "after": after["weekly"][day], "present_value": after.get("present_value")}
 
     async def _discover_histories(self, instances: list[int], device_instance: int) -> dict:
         """Sync the trendlogs table with the Trend Log objects the JACE exports."""
@@ -236,8 +382,48 @@ class Poller:
                     return float(table[unit])
         return float(table.get("default", 0.5))
 
+    def _track_alarms(self, point, reading, ts: float) -> None:
+        """Open or close alarm rows from the in-alarm and fault status flags."""
+        flags = set((reading.status_flags or "").split(","))
+        pid = point["id"]
+        for kind in ("in-alarm", "fault"):
+            key = (pid, kind)
+            if kind in flags and key not in self.open_alarms:
+                cur = self.conn.execute(
+                    "INSERT INTO alarms(point_id, kind, start_ts, start_value) VALUES (?,?,?,?)",
+                    (pid, kind, ts, reading.value))
+                self.open_alarms[key] = int(cur.lastrowid)
+                self._new_alarms.append((int(cur.lastrowid), point["object_type"], point["instance"]))
+                log.info("Alarm: %s %s (value %s)", point["name"], kind, reading.value)
+            elif kind not in flags and key in self.open_alarms:
+                self.conn.execute("UPDATE alarms SET end_ts=?, end_value=? WHERE id=?",
+                                  (ts, reading.value, self.open_alarms.pop(key)))
+                log.info("Alarm cleared: %s %s", point["name"], kind)
+
+    def _reload_alarm_cache(self) -> None:
+        self.open_alarms = {
+            (r["point_id"], r["kind"]): r["id"]
+            for r in self.conn.execute("SELECT id, point_id, kind FROM alarms WHERE end_ts IS NULL")
+        }
+        live = set(self.open_alarms.values())
+        self._new_alarms = [a for a in self._new_alarms if a[0] in live]
+
+    async def _read_new_alarm_states(self) -> None:
+        """Note each new alarm's event-state (high-limit, offnormal ...), best effort."""
+        pending, self._new_alarms = self._new_alarms[:20], self._new_alarms[20:]
+        for alarm_id, t, i in pending:
+            try:
+                async with self.io_lock:
+                    state = await self.client.read_event_state(t, i)
+            except BacnetError:
+                return
+            if state:
+                self.conn.execute("UPDATE alarms SET event_state=? WHERE id=?", (state, alarm_id))
+
     def _record(self, point, reading, ts: float) -> None:
         pid = point["id"]
+        if self.alarms_on and not reading.error:
+            self._track_alarms(point, reading, ts)
         self.conn.execute(
             "INSERT INTO current(point_id, value, value_text, status_flags, ts, error) VALUES (?,?,?,?,?,?) "
             "ON CONFLICT(point_id) DO UPDATE SET value=excluded.value, value_text=excluded.value_text, "
@@ -275,10 +461,16 @@ class Poller:
             async with self.io_lock:
                 readings = await self.client.read_present_values(chunk)
             ts = db.now()
-            with db.transaction(self.conn):
-                for r in readings:
-                    self._record(by_key[(r.object_type, r.instance)], r, ts)
-                    count += 1
+            try:
+                with db.transaction(self.conn):
+                    for r in readings:
+                        self._record(by_key[(r.object_type, r.instance)], r, ts)
+                        count += 1
+            except Exception:
+                self._reload_alarm_cache()  # the rollback undid alarm rows the cache already holds
+                raise
+        if self._new_alarms:
+            await self._read_new_alarm_states()
         elapsed_ms = (time.monotonic() - started) * 1000.0
         self._status(last_poll_ts=db.now(), last_poll_ms=round(elapsed_ms, 1), points_polled=count)
         self._set_online(True)
@@ -406,6 +598,8 @@ class Poller:
         kind = cmd["kind"]
         if kind == "discover":
             return await self.discover()
+        if kind in ("read_schedule", "schedule_write"):
+            return await self._schedule_command(cmd)
         point = self.conn.execute("SELECT * FROM points WHERE id=?", (cmd["point_id"],)).fetchone()
         if point is None:
             raise BacnetError("unknown_object", "That point is not in the database.")
@@ -508,12 +702,13 @@ class Poller:
         done = 0
         for cmd in rows:
             age = db.now() - cmd["requested_ts"]
-            if age > COMMAND_MAX_AGE_S:
+            # a release is always safe to carry out late; letting it expire could leave an override in place
+            if age > COMMAND_MAX_AGE_S and cmd["kind"] != "release":
                 self.conn.execute(
                     "UPDATE commands SET status='expired', completed_ts=?, error_kind='expired', error=? WHERE id=?",
                     (db.now(), f"Not executed: the request was {age:.0f} s old when the poller saw it.", cmd["id"]),
                 )
-                if cmd["kind"] in ("override", "release"):
+                if cmd["kind"] in ("override", "release", "schedule_write"):
                     db.audit(self.conn, cmd["kind"], actor="poller", priority=cmd["priority"],
                              reason=cmd["reason"], result="expired",
                              detail={"command_id": cmd["id"], "age_s": round(age, 1)},
@@ -534,6 +729,13 @@ class Poller:
                     "UPDATE commands SET status='failed', completed_ts=?, error_kind=?, error=? WHERE id=?",
                     (db.now(), exc.kind, exc.message, cmd["id"]),
                 )
+                if cmd["kind"] == "schedule_write" and exc.kind != "readback_mismatch":
+                    sid = db.jl(cmd["payload"]).get("schedule_id")
+                    srow = self.conn.execute("SELECT name FROM schedules WHERE id=?", (sid,)).fetchone()
+                    db.audit(self.conn, "schedule_change", actor="poller", obj=srow["name"] if srow else None,
+                             reason=cmd["reason"], result=f"failed:{exc.kind}",
+                             detail={"command_id": cmd["id"], "error": exc.message},
+                             log_path=self.cfg.audit_log_path)
                 if cmd["kind"] in ("override", "release") and exc.kind != "readback_mismatch":
                     name = self.conn.execute("SELECT name FROM points WHERE id=?", (cmd["point_id"],)).fetchone()
                     db.audit(self.conn, cmd["kind"], actor="poller", obj=name["name"] if name else None,
@@ -613,6 +815,11 @@ class Poller:
         if keep_days > 0:
             self.conn.execute("DELETE FROM station_history WHERE ts < ?", (db.now() - keep_days * 86400.0,))
         self.conn.execute("DELETE FROM pending_overrides WHERE expires_ts < ?", (db.now() - 3600,))
+        self.conn.execute("DELETE FROM pending_schedule_changes WHERE expires_ts < ?", (db.now() - 3600,))
+        alarm_days = float(self.cfg["alarms"].get("retention_days") or 0)
+        if alarm_days > 0:
+            self.conn.execute("DELETE FROM alarms WHERE end_ts IS NOT NULL AND end_ts < ?",
+                              (db.now() - alarm_days * 86400.0,))
         self.conn.execute("DELETE FROM commands WHERE completed_ts < ?", (db.now() - 30 * 86400,))
         return cur.rowcount
 
@@ -714,7 +921,7 @@ class Poller:
             jace_address=self.client.jace_address, device_online=0, last_error=None,
         )
         self._load_last_stored()
-        log.info("Poller up: local %s -> JACE %s, database %s",
+        log.info("Poller up (station %s, %s): local %s -> %s, database %s", self.cfg.station, self.cfg.kind,
                  self.client.local_address, self.client.jace_address, self.cfg.db_path)
         try:
             if once:
@@ -759,7 +966,8 @@ def _setup_logging(cfg: Config) -> None:
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
     root = logging.getLogger("niagara_mcp")
     root.setLevel(logging.INFO)
-    fh = logging.handlers.RotatingFileHandler(cfg.logs_dir / "poller.log", maxBytes=2_000_000, backupCount=5, encoding="utf-8")
+    name = "poller.log" if cfg.station == "default" else f"poller_{cfg.station}.log"
+    fh = logging.handlers.RotatingFileHandler(cfg.logs_dir / name, maxBytes=2_000_000, backupCount=5, encoding="utf-8")
     fh.setFormatter(fmt)
     root.addHandler(fh)
     sh = logging.StreamHandler(sys.stderr)
@@ -776,8 +984,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="niagara-mcp BACnet poller")
     ap.add_argument("--once", action="store_true", help="one discovery and one poll, then exit")
     ap.add_argument("--config", help="path to config.yaml (default: next to this file)")
+    ap.add_argument("--station", help="which station in config.yaml to poll (default: the first). "
+                    "Run one poller per station.")
     args = ap.parse_args()
-    cfg = load_config(args.config)
+    cfg = load_config(args.config, args.station)
     _setup_logging(cfg)
     poller = Poller(cfg)
     try:

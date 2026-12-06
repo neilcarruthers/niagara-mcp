@@ -1,0 +1,67 @@
+# Two simulated stations for tests/e2e_features.py:
+#   jace  sim_jace.py --extras  (a JACE with faults, alarms, schedules and a proving fan)
+#   vav   sim_jace.py --generic (a plain BACnet VAV controller)
+# Each station gets its own database, audit log and poller (one local UDP port each).
+
+site:
+  tz: America/Edmonton
+
+paths:
+  db: data/multi.db          # overridden per station: data/<station>.db unless set
+  exports: data/exports_multi
+  reports: data/reports_multi
+  logs: logs
+
+bacnet:
+  local_ip: 127.0.0.1/24
+  local_port: 47850           # jace polls from 47850, vav from 47851
+  local_device_instance: 3056101
+  apdu_timeout_ms: 1500
+  apdu_retries: 1
+
+poller:
+  poll_interval_s: 3
+  heartbeat_s: 60
+  object_list_refresh_s: 60
+  command_check_s: 0.5
+  rpm_batch: 20
+
+histories:
+  enabled: true
+  sync_interval_s: 5
+
+writes:
+  enabled: true
+  priority: 8
+  token_ttl_s: 120
+
+fdd:
+  min_duration_min: 0.5
+  sample_min: 0.05
+  flatline_hours: 0.01
+
+stations:
+  jace:
+    site: {id: sim-jace, name: Simulated JACE}
+    paths: {db: data/multi_jace.db, audit_log: audit.multi_jace.log}
+    bacnet:
+      jace_address: 127.0.0.1:47852
+      jace_device_instance: 1101
+    writes:
+      allowlist:
+        EF1_Cmd: {}
+        RTU2_SAT_SP: {min: 10, max: 18}
+        MCP_Test_SP: {min: 15, max: 28}
+      schedules:
+        Occ_Sched_AHU1: {}
+        ZN_SP_Sched: {values: [18, 19, 20, 21, 22]}
+  vav:
+    kind: bacnet
+    site: {id: sim-vav, name: Simulated VAV controller}
+    paths: {db: data/multi_vav.db, audit_log: audit.multi_vav.log}
+    bacnet:
+      device_address: 127.0.0.1:47853
+      device_instance: 2001
+    writes:
+      allowlist:
+        VAV3_ZNT_SP: {min: 18, max: 26}

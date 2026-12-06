@@ -1,6 +1,17 @@
 # niagara-mcp
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server that lets Claude Desktop read points, check station health, pull history, tag points to Haystack/Brick and place **confirmed** overrides on a Niagara 4 JACE over BACnet/IP.
+A local [Model Context Protocol](https://modelcontextprotocol.io) server that lets Claude Desktop work with Niagara 4 JACEs and other BACnet/IP controllers. Claude can:
+
+- read points, check station health and pull history
+- track alarms
+- read and edit schedules
+- run fault-detection rules
+- commission equipment against a sequence of operations
+- write a weekly building health report
+- tag points to Haystack, Brick and ASHRAE 223P
+- place **confirmed** overrides
+
+One setup can cover several stations.
 
 > **Safety first.** This tool can command live building equipment. Writes are limited to an allowlist, priority 8 or lower, and a two-step confirm, but you are responsible for what it is pointed at. Try it on the simulator and a bench JACE before any occupied building. See [SECURITY.md](SECURITY.md).
 
@@ -119,10 +130,127 @@ It starts at logon with no window and restarts after a failure. Close the `run_p
 | Read | `list_points`, `read_point`, `read_points`, `get_priority_array`, `get_station_health`, `poller_status`, `refresh_points` |
 | History | `get_history`, `list_histories`, `link_history` |
 | Overrides | `propose_override`, `confirm_override`, `release_override`, `list_active_overrides`, `get_audit_log` |
-| Tagging | `find_points`, `get_equip`, `review_tags`, `approve_tags`, `tag_coverage`, `add_abbreviation`, `retag`, `export_model`, `import_niagara_tags` |
+| Tagging | `find_points`, `get_equip`, `review_tags`, `approve_tags`, `tag_coverage`, `add_abbreviation`, `retag`, `export_model` (Haystack, Brick, 223P, CSV), `import_niagara_tags` |
 | Drawings | `drawing_extract_schema`, `load_drawing_extract`, `crosscheck_drawing_pdf`, `review_graph`, `approve_graph`, `trace`, `get_equip_graph` |
+| Stations | `list_stations` (every tool also takes an optional `station`) |
+| Alarms | `list_alarms` |
+| Schedules | `list_schedules`, `get_schedule`, `propose_schedule_change`, `confirm_schedule_change` |
+| Faults | `run_fault_checks` |
+| Commissioning | `cx_save_plan`, `cx_list_plans`, `cx_get_plan`, `cx_run_passive`, `cx_propose_test`, `cx_confirm_test`, `cx_report` |
+| Reports | `building_report` |
 
 Values come from the last poll (60 s by default). `read_point` with `live=true` forces a fresh BACnet read.
+
+## Several stations, and controllers that are not JACEs
+
+One config file can list several stations under `stations:` (see the end of `config.example.yaml`). Each station gets:
+
+- its own poller
+- its own database (`data\<station>.db`)
+- its own audit log
+- its own reports folder
+- its own local UDP port
+
+Sites never mix: a token from one station is refused by another.
+
+- **Station kinds:** `kind: niagara` is a JACE. `kind: bacnet` is any other BACnet/IP controller; it has no Niagara health points, and everything else works the same.
+- **Choosing a station:** read tools take an optional `station` argument (the first station is the default). Tools that write must name the station, and every answer says which station and site it came from. `list_stations` shows all stations, with poller and alarm state.
+- **Allowlists:** each station must set its own address, and its write allowlists go under that station. This keeps a point allowed at one site from being writable at another.
+- **Running the pollers:** run one per station, with `run_poller.bat <station>` or `install_poller_task.ps1 -All` (one scheduled task each).
+
+A controller on MS/TP behind a router can be addressed as `NET:MAC` (for example `2001:5`), with `local_ip` set explicitly. This has not been tested.
+
+## Alarms
+
+On every poll the poller checks each point's BACnet status flags. A point whose `in-alarm` or `fault` flag sets opens an alarm record; it closes when the flag clears. The record also keeps the event state at the start (`high-limit`, `offnormal`, `fault` and so on).
+
+`list_alarms` shows:
+
+- what is in alarm now
+- with `active_only=false`, the history: start, clear, duration and value
+
+Niagara sets `in-alarm` on an exported point whose component has an alarm extension in alarm. Points without alarm extensions never alarm here.
+
+## Schedules
+
+BACnet Schedule objects in the export table are read at each discovery. In Workbench, export BooleanSchedule / NumericSchedule components as Schedule objects.
+
+- `list_schedules` and `get_schedule` show the weekly program, Monday to Sunday.
+- `propose_schedule_change` and `confirm_schedule_change` change one day at a time. They work like overrides: two steps, allowlisted under `writes.schedules`, optional allowed values, audited.
+
+Before writing, the poller checks two things:
+
+- the schedule's name
+- that the station's copy still matches the one the preview was built from
+
+If someone changed the schedule in Workbench in between, nothing is written. Holiday and special-event exceptions are shown as a count only; they are not edited here.
+
+## Fault detection
+
+`run_fault_checks` runs five rules over stored history. Each finding gives the equipment, points, duration and evidence.
+
+- heating and cooling valves open together
+- a fan or pump whose status does not follow its command
+- short cycling (average rate, or the busiest hour)
+- a sensor stuck at one value
+- readings outside physical limits
+
+Thresholds are under `fdd` in `config.yaml`. The rules go by the point tags, so tag first (`tag_coverage`). Findings are leads for a technician, not diagnoses.
+
+## ASHRAE 223P models
+
+`export_model(format="s223")` writes an [ASHRAE 223P](https://docs.open223.info/) model of the station next to the Haystack and Brick exports. It is built from the same tags and approved drawing relations. It includes:
+
+- **Equipment:** air handlers, terminals, boilers, pumps and fans. Each has inlet and outlet connection points with the right medium.
+- **Parts:** the fans, dampers, coils, valves and filters the points reveal, joined inside their unit.
+- **Points:** each becomes a sensor-observed or actuatable property, with a QUDT quantity kind and unit, and a `BACnetExternalReference` (device, object id, name, priority for writing).
+- **Connections:** approved `feeds` relations from drawings become ducts and pipes.
+
+Validating against the 223P ontology takes a few minutes. Run it from the command line; the ontology is downloaded on first use:
+
+```
+.venv\Scripts\python.exe s223.py validate data\exports\<file>_s223_<date>.ttl
+```
+
+The simulator's export validates with zero violations. 223P is still a proposed standard, so the ontology may change before it is published.
+
+## Commissioning from a sequence of operations
+
+Paste or attach a sequence of operations and ask Claude to commission the equipment. Claude turns the SOO into a test plan and saves it with `cx_save_plan`. Each step quotes the SOO clause it tests.
+
+**Passive steps** check stored history or current values. Nothing is written. Examples:
+
+- supply air temperature within 1 °C of setpoint while the fan is proven
+- status follows command
+
+Run them with `cx_run_passive`.
+
+**Active steps** force a condition with temporary overrides and watch the response. Example: start the exhaust fan and expect status to prove within 15 s.
+
+- `cx_propose_test` previews every write. After the user agrees, `cx_confirm_test` runs the step.
+- Overrides use the normal allowlist and the configured write priority.
+- They are always released at the end, pass or fail, even if the test errors.
+
+A step is refused before anything is written if:
+
+- this server already overrides one of its points, or
+- something else already holds that priority (the release would clear it), or
+- it would keep points overridden for more than 10 minutes.
+
+`cx_report` writes the commissioning report: pass/fail per step, evidence, deficiencies and what was not tested. It is saved to `reports\<station>\`.
+
+## Weekly building health report
+
+`building_report` writes one Markdown page per station covering:
+
+- communication and station load
+- active and frequent alarms
+- fault findings
+- overrides still in place, and changes made through the tool
+- tagging coverage
+- commissioning results
+
+To get it every week without asking, run `install_report_task.ps1` (Mondays at 07:00 by default). It writes `reports\<station>\<date>.md` for every station. `python report.py --all` does the same by hand.
 
 ## History: two sources
 
@@ -214,8 +342,13 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 | `tagger.py`, `quality.py`, `brick.py`, `model_export.py` | Tagging rules, checks and coverage, Brick derivation, exports. |
 | `niagara_import.py` | Niagara tag import (CSV or nHaystack). |
 | `graph.py` | Drawing extract schema, graph storage, trace. |
-| `sim_jace.py`, `config.sim.yaml` | Simulated JACE and its config. |
-| `tests\` | `unit_checks.py` (offline) and `e2e_sim.py` (simulator, real MCP client). |
+| `schedules.py` | Weekly schedule parsing, checks and comparison. |
+| `fdd.py` | Fault-detection rules. |
+| `cx.py` | Commissioning plans, passive checks, active test runner, report. |
+| `s223.py` | ASHRAE 223P model export and validation. |
+| `report.py`, `install_report_task.ps1` | Building health report, and its weekly scheduled task. |
+| `sim_jace.py`, `config.sim.yaml`, `config.multi.yaml` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller) and configs for one and two stations. |
+| `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_s223.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
 | `setup.bat` / `setup.ps1`, `setup.sh` | One-step install for Windows, and for Linux/macOS. |
 | `run_poller.bat`, `run_sim.bat`, `run_poller_sim.bat`, `install_poller_task.ps1` | Windows helpers: poller in a window, simulator, always-on scheduled task. |
 
@@ -236,7 +369,9 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 
 ## What has been tested, and what has not
 
-Tested: the full stack against the simulated JACE on Linux with Python 3.13 and 3.14, through a real MCP client over stdio. 84 end-to-end checks and the unit checks pass.
+Tested: the full stack against simulated controllers on Linux with Python 3.13 and 3.14, through a real MCP client over stdio. `e2e_sim.py` (84 checks) covers the original tools. `e2e_features.py` covers two stations at once: alarms, schedule edits and refusals, per-station overrides, fault rules, passive and active commissioning, and reports. The offline suites also pass. CI runs all of them on every push.
+
+The alarms, schedules, multi-station support, fault detection, commissioning, reports and 223P export have **only been tested against the simulator**. Before relying on them, try each one on a bench JACE.
 
 Tested on a bench JACE (Niagara 4.14): discovery, polling, the override and release path through Claude Desktop, the allowlist refusal and the audit log.
 
@@ -247,6 +382,8 @@ Not tested, because it needs your machine or station:
 - Segmented replies from a real JACE. Requests are sized to fit one 480-byte frame so that they are not needed.
 - nHaystack over HTTP, and real Workbench CSV exports. The parsers go by column shape, but your column names may still need a tweak.
 - Drawing extraction accuracy. The graph code is tested with a hand-written extract.
+- Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them. In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
+- Controllers other than the simulator, including MS/TP devices behind a router.
 
 ## Design notes
 

@@ -10,7 +10,9 @@ Nothing here may print to stdout: stdout is the MCP transport.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
+import inspect
 import json
 import re
 import secrets
@@ -28,27 +30,57 @@ from mcp.types import ToolAnnotations
 import db
 import overrides
 import quality
+import schedules as sched
 import tagger
 import trendlog
-from config import ConfigError, load_config
+from config import Config, ConfigError, load_stations
 
 try:
-    CFG = load_config()
+    STATIONS: dict[str, Config] = load_stations()
 except ConfigError as exc:  # fail with a readable message in the Claude Desktop MCP log
     print(f"niagara-mcp: {exc}", file=sys.stderr)
     raise SystemExit(2) from None
 
-with closing(db.connect(CFG.db_path)) as _c:
-    db.init(_c, CFG)
+DEFAULT_STATION = next(iter(STATIONS))
+MULTI = len(STATIONS) > 1
+_STATION: contextvars.ContextVar[str] = contextvars.ContextVar("station", default=DEFAULT_STATION)
+
+
+class _CurrentConfig:
+    """CFG: the settings of the station the current tool call is about."""
+
+    def _cfg(self) -> Config:
+        return STATIONS[_STATION.get()]
+
+    def __getitem__(self, key: str) -> Any:
+        return self._cfg()[key]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cfg(), name)
+
+
+CFG: Any = _CurrentConfig()
+
+for _cfg in STATIONS.values():
+    with closing(db.connect(_cfg.db_path)) as _c:
+        db.init(_c, _cfg)
 
 READ = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 LOCAL_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, open_world_hint=False)
 EQUIPMENT_WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, open_world_hint=True)
 
+_STATION_NOTE = (
+    f"This server covers {len(STATIONS)} stations: {', '.join(STATIONS)} (list_stations describes them). Every tool "
+    f"takes an optional station argument; without it the tool uses {DEFAULT_STATION!r}. Name the station whenever "
+    "the user's building or site is not the default, and never mix values from different stations. "
+    if MULTI else ""
+)
+
 mcp = MCPServer(
     "niagara-bacnet",
     instructions=(
-        "Tools for one Niagara JACE reached over BACnet/IP through a local poller. "
+        _STATION_NOTE
+        + "Tools for Niagara JACEs and other BACnet/IP controllers, reached through a local poller. "
         "Values come from a local database the poller refreshes about once a minute; pass live=true "
         "when the reading must be fresh. Temperatures are Celsius unless the point's units say otherwise. "
         "History comes from two places: the poller's own samples (from the day it first saw a point) and the "
@@ -59,9 +91,73 @@ mcp = MCPServer(
         "Never call confirm_override in the same turn as propose_override. Overrides do not expire: "
         "they stay until release_override is called, so remind the user of any still active "
         "(list_active_overrides). If a tool reports that the poller is not running, say so plainly; "
-        "do not retry writes."
+        "do not retry writes. Schedule changes follow the same two steps (propose_schedule_change, then "
+        "confirm_schedule_change after the user agrees), and so do active commissioning tests."
     ),
 )
+
+
+def _label(result: Any) -> Any:
+    """With several stations, every answer names the station and site it came from."""
+    if MULTI and isinstance(result, dict) and "station" not in result and "stations" not in result:
+        cfg = STATIONS[_STATION.get()]
+        return {"station": cfg.station, "site": cfg["site"]["name"], **result}
+    return result
+
+
+def _tool(annotations):
+    """mcp.tool(), plus an optional `station` argument on every tool.
+
+    The station picks which station's database, config and poller the call uses.
+    """
+
+    def deco(fn):
+        sig = inspect.signature(fn, eval_str=True)
+        station_param = inspect.Parameter("station", inspect.Parameter.KEYWORD_ONLY, default=None,
+                                          annotation=str | None)
+        params = list(sig.parameters.values())
+        new_sig = sig.replace(parameters=params + [station_param])
+
+        # anything that previews or makes a write must say which station, once there are several
+        needs_station = annotations is EQUIPMENT_WRITE or fn.__name__.startswith("propose_") \
+            or fn.__name__ == "cx_propose_test"
+
+        def enter(station):
+            if MULTI and needs_station and not (station or "").strip():
+                raise ToolError(f"This server covers several stations ({', '.join(STATIONS)}). Say which one with "
+                                "the station argument; writes never fall back to a default station.")
+            name = (station or "").strip() or DEFAULT_STATION
+            if name not in STATIONS:
+                match = [s for s in STATIONS if s.lower() == name.lower()]
+                if not match:
+                    raise ToolError(f"No station named {station!r}. Stations: {', '.join(STATIONS)}.")
+                name = match[0]
+            return _STATION.set(name)
+
+        if inspect.iscoroutinefunction(fn):
+            @functools.wraps(fn)
+            async def wrapper(*args, station: str | None = None, **kwargs):
+                token = enter(station)
+                try:
+                    return _label(await fn(*args, **kwargs))
+                finally:
+                    _STATION.reset(token)
+        else:
+            @functools.wraps(fn)
+            def wrapper(*args, station: str | None = None, **kwargs):
+                token = enter(station)
+                try:
+                    return _label(fn(*args, **kwargs))
+                finally:
+                    _STATION.reset(token)
+
+        wrapper.__signature__ = new_sig
+        if MULTI and wrapper.__doc__:
+            wrapper.__doc__ = wrapper.__doc__.rstrip() + (
+                f"\n\n    station: which station ({', '.join(STATIONS)}); default {DEFAULT_STATION!r}.\n")
+        return mcp.tool(annotations=annotations)(wrapper)
+
+    return deco
 
 
 # ---------------------------------------------------------------- helpers
@@ -69,15 +165,19 @@ def _conn() -> sqlite3.Connection:
     return db.connect(CFG.db_path)
 
 
-@functools.lru_cache(maxsize=1)
-def _tz():
-    """Site time zone, looked up once (None falls back to the laptop's local time)."""
+@functools.lru_cache(maxsize=16)
+def _zone(name: str):
     try:
         from zoneinfo import ZoneInfo
 
-        return ZoneInfo(CFG["site"]["tz"])
+        return ZoneInfo(name)
     except Exception:
         return None
+
+
+def _tz():
+    """The current station's time zone (None falls back to the laptop's local time)."""
+    return _zone(CFG["site"]["tz"])
 
 
 def _iso(ts: float | None) -> str | None:
@@ -160,12 +260,12 @@ def _require_poller(conn: sqlite3.Connection) -> None:
 
 async def _command(kind: str, point_id: int | None = None, value: float | None = None,
                    priority: int | None = None, reason: str | None = None,
-                   timeout: float | None = None) -> dict:
+                   timeout: float | None = None, payload: dict | None = None) -> dict:
     """Hand a request to the poller and wait for its result."""
     timeout = timeout or float(CFG["writes"].get("command_timeout_s", 15))
     with closing(_conn()) as conn:
         _require_poller(conn)
-        cid = db.enqueue_command(conn, kind, point_id, value, priority, reason)
+        cid = db.enqueue_command(conn, kind, point_id, value, priority, reason, payload)
         deadline = asyncio.get_running_loop().time() + timeout
         while True:
             await asyncio.sleep(0.2)
@@ -213,7 +313,7 @@ def _audit(conn, event: str, **kw) -> None:
 
 
 # ============================================================== read tools
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def list_points(name_filter: str = "", equip: str = "", include_excluded: bool = True, limit: int = 300) -> dict:
     """List the points the JACE exports over BACnet: name, object, units, equipment and current value.
 
@@ -268,7 +368,7 @@ def list_points(name_filter: str = "", equip: str = "", include_excluded: bool =
         return out
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 async def read_point(point: str, live: bool = False) -> dict:
     """Read one point: present value, units and status flags.
 
@@ -294,7 +394,7 @@ async def read_point(point: str, live: bool = False) -> dict:
         return out
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 async def read_points(points: list[str], live: bool = False) -> dict:
     """Read several points at once. Unknown names are reported without failing the rest."""
     found, errors = [], []
@@ -320,7 +420,7 @@ async def read_points(points: list[str], live: bool = False) -> dict:
     return out
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 async def get_priority_array(point: str) -> dict:
     """Show all 16 BACnet priority slots of a commandable point and which one is in control.
 
@@ -345,14 +445,20 @@ async def get_priority_array(point: str) -> dict:
     }
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def get_station_health() -> dict:
     """How hard the JACE is working: CPU %, Java heap used/max, free memory, plus poller state.
 
-    Values come from the health points the station exports as BACnet AVs.
+    Values come from the health points the station exports as BACnet AVs. For a plain BACnet
+    controller (kind: bacnet) only the poller and communication state are reported.
     """
     with closing(_conn()) as conn:
-        out: dict[str, Any] = {}
+        out: dict[str, Any] = {"station": CFG.station, "kind": CFG.kind}
+        if not CFG.is_niagara:
+            out["note"] = ("This station is a plain BACnet controller, not a JACE, so it has no CPU or heap points. "
+                           "Communication state is below.")
+            out["poller"] = _poller_health(conn)
+            return out
         missing = []
         raw: dict[str, float] = {}
         for key, name in CFG.health_names().items():
@@ -390,7 +496,7 @@ def _log_label(hist: sqlite3.Row) -> str:
     return f"{hist['name']} (TL:{hist['instance']})"
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def get_history(point: str, start: str = "-24h", end: str = "now", rollup: str = "auto", max_rows: int = 300,
                 source: str = "auto") -> dict:
     """History of one point between two times.
@@ -532,7 +638,7 @@ def _sync_text(hist: sqlite3.Row) -> str:
     return "waiting for the first copy"
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def list_histories(name_filter: str = "", limit: int = 200) -> dict:
     """Station histories the JACE exports as BACnet Trend Logs, and how much of each has been copied.
 
@@ -594,7 +700,7 @@ def list_histories(name_filter: str = "", limit: int = 200) -> dict:
         return out
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 def link_history(history: str, point: str = "") -> dict:
     """Tie an exported station history to the point it records, or pass point='' to unlink it.
 
@@ -614,7 +720,7 @@ def link_history(history: str, point: str = "") -> dict:
                 "note": "Linked." if p is not None else "Unlinked; read it with get_history using the history name."}
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def poller_status() -> dict:
     """Whether the poller is running and the JACE is answering, with database counts."""
     with closing(_conn()) as conn:
@@ -632,7 +738,7 @@ def poller_status() -> dict:
         return out
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 async def refresh_points() -> dict:
     """Re-read the JACE export table now (after adding or renaming exported points or histories in Workbench)."""
     result = await _command("discover", timeout=120)
@@ -646,7 +752,7 @@ async def refresh_points() -> dict:
 
 
 # ========================================================= override tools
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 async def propose_override(point: str, value: float | bool | str, reason: str) -> dict:
     """Step 1 of 2: check an override and preview it. Nothing is written.
 
@@ -705,7 +811,7 @@ async def propose_override(point: str, value: float | bool | str, reason: str) -
             "next": "Show this preview to the user. If they agree, call confirm_override with the token."}
 
 
-@mcp.tool(annotations=EQUIPMENT_WRITE)
+@_tool(EQUIPMENT_WRITE)
 async def confirm_override(token: str) -> dict:
     """Step 2 of 2: write a previewed override to the JACE at the configured write priority (8 by default).
 
@@ -721,6 +827,7 @@ async def confirm_override(token: str) -> dict:
         if row["expires_ts"] < db.now():
             raise ToolError("That token has expired (2 minutes). Call propose_override again.")
         p = conn.execute("SELECT * FROM points WHERE id=?", (row["point_id"],)).fetchone()
+        _refuse_if_under_test(p)
         try:
             entry = overrides.check_allowed(CFG, p)
             val = overrides.coerce_value(p, row["value"], entry)
@@ -754,7 +861,7 @@ async def confirm_override(token: str) -> dict:
     return out
 
 
-@mcp.tool(annotations=EQUIPMENT_WRITE)
+@_tool(EQUIPMENT_WRITE)
 async def release_override(point: str, reason: str = "") -> dict:
     """Release this server's override: write NULL at the write priority (8 by default), then read the point back.
 
@@ -762,6 +869,7 @@ async def release_override(point: str, reason: str = "") -> dict:
     """
     with closing(_conn()) as conn:
         p = _point(conn, point)
+        _refuse_if_under_test(p)
         try:
             overrides.check_allowed(CFG, p)
         except overrides.OverrideRefused as exc:
@@ -781,7 +889,7 @@ async def release_override(point: str, reason: str = "") -> dict:
     }
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def list_active_overrides() -> dict:
     """Overrides this server has written that have not been released yet."""
     with closing(_conn()) as conn:
@@ -795,7 +903,7 @@ def list_active_overrides() -> dict:
                 "note": "Tracks overrides written through this server only. Use get_priority_array to see everything on a point."}
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def get_audit_log(limit: int = 30, point: str = "") -> dict:
     """Recent audit entries: overrides, releases, refusals, tag approvals and imports."""
     with closing(_conn()) as conn:
@@ -820,7 +928,7 @@ def _markers(tags: dict) -> list[str]:
     return sorted(k for k, v in tags.items() if v is True and k not in hidden)
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def find_points(tags: list[str] | None = None, brick_class: str = "", equip_kind: str = "", equip: str = "",
                 with_values: bool = True, limit: int = 100) -> dict:
     """Find points by meaning instead of name.
@@ -871,7 +979,7 @@ def find_points(tags: list[str] | None = None, brick_class: str = "", equip_kind
         return result
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def get_equip(equip: str) -> dict:
     """One piece of equipment with its tags, Brick class, and every point with tags and current value."""
     with closing(_conn()) as conn:
@@ -910,7 +1018,7 @@ def get_equip(equip: str) -> dict:
         return out
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def review_tags(limit: int = 30) -> dict:
     """The tag review queue: points the tagger could not resolve, with proposed tags and why.
 
@@ -945,7 +1053,7 @@ def review_tags(limit: int = 30) -> dict:
                                   "site-specific abbreviation and re-runs it."}
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 def approve_tags(items: list[dict]) -> dict:
     """Resolve points in the tag review queue. Each change is audited and marked manual so re-runs keep it.
 
@@ -1049,7 +1157,7 @@ def approve_tags(items: list[dict]) -> dict:
                 "coverage": {"resolved_pct": cov["resolved_pct"], **cov["overall"]}}
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def tag_coverage() -> dict:
     """How much of the point list is resolved: tagged and passing checks, excluded, in review, failing.
 
@@ -1061,7 +1169,7 @@ def tag_coverage() -> dict:
         return cov
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 def add_abbreviation(token: str, expansion: str) -> dict:
     """Teach the tagger a site-specific abbreviation, then re-run it on unresolved points.
 
@@ -1085,7 +1193,7 @@ def add_abbreviation(token: str, expansion: str) -> dict:
                 "coverage": {"resolved_pct": cov["resolved_pct"], **cov["overall"]}}
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 def retag(points: list[str] | None = None, all_unapproved: bool = False) -> dict:
     """Run the tagging rules again. Manually approved points and manual exclusions are never touched.
 
@@ -1103,19 +1211,23 @@ def retag(points: list[str] | None = None, all_unapproved: bool = False) -> dict
         return {"tagger": summary, "coverage": {"resolved_pct": cov["resolved_pct"], **cov["overall"]}}
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 def export_model(format: str = "all", validate: bool = True) -> dict:
-    """Write the tagged model to data/exports: Haystack JSON, Brick .ttl, a CSV tag sheet, or all.
+    """Write the tagged model to data/exports: Haystack JSON, Brick .ttl, ASHRAE 223P .ttl, a CSV tag sheet, or all.
 
-    format: 'haystack', 'hayson', 'brick', 'csv', 'vbis' or 'all'. The Brick export includes
-    approved drawing relations (feeds, hasPart, hasLocation) and is SHACL-validated.
+    format: 'haystack', 'hayson', 'brick', 's223', 'csv', 'vbis' or 'all'. The Brick export includes
+    approved drawing relations (feeds, hasPart, hasLocation) and is SHACL-validated. The 223P export
+    models equipment, connection points, sensors and properties with BACnet references; its
+    validation takes minutes, so it is run from the command line (the result says how).
     Files are marked _INCOMPLETE until tag_coverage is 100%.
     """
     import model_export
 
     fmt = format.lower()
-    if fmt not in ("haystack", "hayson", "brick", "csv", "vbis", "all"):
-        raise ToolError("format must be haystack, hayson, brick, csv, vbis or all.")
+    if fmt in ("223", "223p", "ashrae223", "s223p"):
+        fmt = "s223"
+    if fmt not in ("haystack", "hayson", "brick", "s223", "csv", "vbis", "all"):
+        raise ToolError("format must be haystack, hayson, brick, s223, csv, vbis or all.")
     with closing(_conn()) as conn:
         out: dict[str, Any] = {}
         if fmt in ("haystack", "all"):
@@ -1128,6 +1240,8 @@ def export_model(format: str = "all", validate: bool = True) -> dict:
             out["vbis"] = model_export.vbis_tags(conn, CFG)
         if fmt in ("brick", "all"):
             out["brick"] = model_export.export_brick(conn, CFG, validate=validate)
+        if fmt in ("s223", "all"):
+            out["s223"] = model_export.export_s223(conn, STATIONS[CFG.station])
         cov = quality.coverage(conn)
         out["coverage"] = {"complete": cov["complete"], "resolved_pct": cov["resolved_pct"], **cov["overall"]}
         if not cov["complete"]:
@@ -1137,7 +1251,7 @@ def export_model(format: str = "all", validate: bool = True) -> dict:
         return out
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 def import_niagara_tags(file: str = "", export_table_file: str = "", url: str = "") -> dict:
     """Import Haystack tags that already exist in the Niagara station. They win over name-based rules.
 
@@ -1164,7 +1278,7 @@ def import_niagara_tags(file: str = "", export_table_file: str = "", url: str = 
 
 
 # ============================================================== graph tools
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def drawing_extract_schema() -> dict:
     """The JSON format for load_drawing_extract. Read this before extracting from drawings."""
     import graph
@@ -1194,7 +1308,7 @@ def drawing_extract_schema() -> dict:
     }
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 def load_drawing_extract(extract: dict | None = None, file: str = "") -> dict:
     """Load equipment, points and connections read from drawings into the graph, as proposed items.
 
@@ -1222,7 +1336,7 @@ def load_drawing_extract(extract: dict | None = None, file: str = "") -> dict:
             raise ToolError(str(exc)) from None
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def crosscheck_drawing_pdf(pdf_path: str, extract: dict) -> dict:
     """Check an extract against the PDF's own text layer (vector PDFs only).
 
@@ -1238,7 +1352,7 @@ def crosscheck_drawing_pdf(pdf_path: str, extract: dict) -> dict:
     return result
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def review_graph(kind: str = "", sheet: str = "", limit: int = 100) -> dict:
     """Proposed drawing entities and relations awaiting approval, plus drawing points with no BACnet match."""
     import graph
@@ -1247,7 +1361,7 @@ def review_graph(kind: str = "", sheet: str = "", limit: int = 100) -> dict:
         return graph.review(conn, kind or None, sheet or None, max(1, min(limit, 500)))
 
 
-@mcp.tool(annotations=LOCAL_WRITE)
+@_tool(LOCAL_WRITE)
 def approve_graph(approve_all: bool = False, sheet: str = "", entity_ids: list[str] | None = None,
                   relation_ids: list[int] | None = None, reject_entity_ids: list[str] | None = None,
                   reject_relation_ids: list[int] | None = None, link_points: list[dict] | None = None) -> dict:
@@ -1266,7 +1380,7 @@ def approve_graph(approve_all: bool = False, sheet: str = "", entity_ids: list[s
             reject_entity_ids=reject_entity_ids, reject_relation_ids=reject_relation_ids, link_points=link_points)
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def trace(start: str, direction: str = "downstream", include_proposed: bool = False) -> dict:
     """Follow what feeds what, with live values along the way.
 
@@ -1283,7 +1397,7 @@ def trace(start: str, direction: str = "downstream", include_proposed: bool = Fa
             raise ToolError(str(exc)) from None
 
 
-@mcp.tool(annotations=READ)
+@_tool(READ)
 def get_equip_graph(equip: str) -> dict:
     """One piece of equipment with its parts, points, live values, what feeds it and what it serves."""
     import graph
@@ -1293,6 +1407,591 @@ def get_equip_graph(equip: str) -> dict:
             return graph.equip_graph(conn, equip)
         except graph.GraphError as exc:
             raise ToolError(str(exc)) from None
+
+
+
+# ============================================================== stations
+@mcp.tool(annotations=READ)
+def list_stations() -> dict:
+    """Every station this server covers: kind (JACE or plain BACnet controller), address, poller and data state."""
+    out = []
+    for name, cfg in STATIONS.items():
+        token = _STATION.set(name)
+        try:
+            with closing(_conn()) as conn:
+                health = _poller_health(conn)
+                counts = conn.execute(
+                    "SELECT (SELECT COUNT(*) FROM points WHERE present=1) AS points, "
+                    "(SELECT COUNT(*) FROM alarms WHERE end_ts IS NULL) AS active_alarms, "
+                    "(SELECT COUNT(*) FROM active_overrides) AS active_overrides, "
+                    "(SELECT COUNT(*) FROM schedules WHERE present=1) AS schedules").fetchone()
+            out.append({
+                "station": name, "default": name == DEFAULT_STATION, "kind": cfg.kind,
+                "site": cfg["site"]["name"], "time_zone": cfg["site"]["tz"],
+                "address": cfg["bacnet"]["jace_address"], "device_instance": health.get("device_instance"),
+                "poller_running": health["running"], "online": health["jace_online"],
+                "last_poll": health["last_poll"], **dict(counts),
+            })
+        finally:
+            _STATION.reset(token)
+    note = None
+    if any(not s["poller_running"] for s in out):
+        note = ("A station whose poller is not running still answers from stored data, but nothing can be read live "
+                "or written there. Each station has its own poller (run_poller.bat <station>).")
+    return {"count": len(out), "stations": out, "note": note}
+
+
+# ================================================================ alarms
+def _duration(seconds: float | None) -> str | None:
+    if seconds is None:
+        return None
+    s = int(seconds)
+    if s < 120:
+        return f"{s} s"
+    if s < 7200:
+        return f"{s // 60} min"
+    if s < 172800:
+        return f"{s / 3600:.1f} h"
+    return f"{s / 86400:.1f} days"
+
+
+@_tool(READ)
+def list_alarms(active_only: bool = True, since: str = "-24h", point: str = "", equip: str = "",
+                limit: int = 200) -> dict:
+    """Points in alarm or in fault, from each point's BACnet status flags as the poller sees them.
+
+    active_only=true (default): what is in alarm right now, longest first.
+    active_only=false: every alarm that began or was still active since `since` ('-24h', '-7d',
+    or an ISO date), with when it started, when it cleared and how long it lasted.
+    Filter by point name or equip id. 'fault' means the controller reports the point unreliable
+    (failed sensor, out of range); 'in-alarm' means its alarm condition (limit, off-normal) is active.
+    """
+    if not CFG["alarms"].get("enabled", True):
+        raise ToolError("Alarm tracking is turned off for this station (alarms.enabled in config.yaml).")
+    start = _parse_time(since, db.now() - 86400)
+    sql = ("SELECT a.*, p.name, p.equip_id, p.units, p.object_type, p.instance, c.value AS cur_value "
+           "FROM alarms a JOIN points p ON p.id=a.point_id LEFT JOIN current c ON c.point_id=p.id WHERE 1=1")
+    args: list[Any] = []
+    if active_only:
+        sql += " AND a.end_ts IS NULL"
+    else:
+        sql += " AND (a.end_ts IS NULL OR a.end_ts >= ?)"
+        args.append(start)
+    with closing(_conn()) as conn:
+        if point:
+            p = _point(conn, point)
+            sql += " AND a.point_id=?"
+            args.append(p["id"])
+        if equip:
+            sql += " AND p.equip_id = ? COLLATE NOCASE"
+            args.append(equip)
+        sql += " ORDER BY (a.end_ts IS NOT NULL), a.start_ts LIMIT ?"
+        args.append(max(1, min(int(limit), 1000)))
+        rows = conn.execute(sql, args).fetchall()
+        health = _poller_health(conn)
+    now = db.now()
+    items = []
+    for r in rows:
+        active = r["end_ts"] is None
+        unit = tagger.unit_symbol(r["units"])
+        items.append({
+            "point": r["name"], "object": db.short_id(r["object_type"], r["instance"]), "equip": r["equip_id"],
+            "kind": r["kind"], "event_state": r["event_state"], "active": active,
+            "started": _iso(r["start_ts"]), "cleared": _iso(r["end_ts"]),
+            "duration": _duration((now if active else r["end_ts"]) - r["start_ts"]),
+            "value_at_start": r["start_value"], "value_now" if active else "value_at_clear":
+                r["cur_value"] if active else r["end_value"],
+            "units": unit or None,
+        })
+    out: dict[str, Any] = {"active_only": active_only, "count": len(items), "alarms": items}
+    if not active_only:
+        out["since"] = _iso(start)
+    if not health["running"]:
+        out["warning"] = ("The poller is not running, so this is the alarm picture from its last poll at "
+                          f"{health['last_poll']}, not now.")
+    if active_only and not items:
+        out["note"] = "No point reports in-alarm or fault in its status flags."
+    return out
+
+
+# ============================================================= schedules
+def _schedule_row(conn, ref: str) -> sqlite3.Row:
+    text = (ref or "").strip()
+    m = re.fullmatch(r"(?:schedule|sch)\s*[:,]?\s*(\d+)", text, re.I)
+    row = (conn.execute("SELECT * FROM schedules WHERE instance=?", (int(m.group(1)),)).fetchone() if m else
+           conn.execute("SELECT * FROM schedules WHERE name=? COLLATE NOCASE", (text,)).fetchone())
+    if row is None:
+        names = [r["name"] for r in conn.execute("SELECT name FROM schedules WHERE present=1")]
+        import difflib
+
+        close = difflib.get_close_matches(text, names, n=3, cutoff=0.5)
+        hint = f" Did you mean {', '.join(close)}?" if close else (
+            f" Schedules on this station: {', '.join(names)}." if names else
+            " No schedules have been found on this station (the export table may not include any).")
+        raise ToolError(f"No schedule named {ref!r}.{hint}")
+    return row
+
+
+def _schedule_public(row: sqlite3.Row, detail: bool) -> dict:
+    weekly = db.jl(row["weekly"], [])
+    pv, default = db.jl(row["present_value"], None), db.jl(row["schedule_default"], None)
+    out: dict[str, Any] = {
+        "schedule": row["name"], "object": f"schedule:{row['instance']}", "description": row["description"] or None,
+        "present_value": pv.get("value") if pv else None, "default_value": default.get("value") if default else None,
+        "value_type": sched.value_type(weekly, default),
+        "editable": row["name"] in CFG.schedule_allowlist and bool(CFG["writes"].get("enabled", True)),
+        "controls": db.jl(row["refs"], []) or None,
+        "read_at": _iso(row["read_ts"]),
+    }
+    if row["error"]:
+        out["error"] = row["error"]
+    if row["exceptions"]:
+        out["exception_entries"] = row["exceptions"]
+        out["exception_note"] = ("Holiday / special-event exceptions exist and outrank the weekly schedule on their "
+                                 "dates. They are not shown or edited here; check them in Workbench.")
+    if detail:
+        out["weekly"] = sched.pretty_week(weekly)
+        out["weekly_raw"] = weekly
+    else:
+        out["weekdays"] = sched.describe_day(weekly[0]) if weekly else None
+    return out
+
+
+@_tool(READ)
+def list_schedules() -> dict:
+    """BACnet Schedule objects on the station: name, present value and whether Claude may edit each."""
+    with closing(_conn()) as conn:
+        rows = conn.execute("SELECT * FROM schedules WHERE present=1 ORDER BY name").fetchall()
+    items = [_schedule_public(r, detail=False) for r in rows]
+    out: dict[str, Any] = {"count": len(items), "schedules": items}
+    if not items:
+        out["note"] = ("No Schedule objects were found in the BACnet export table. In Workbench, export the station's "
+                       "BooleanSchedule / NumericSchedule components as BACnet Schedule objects to see them here.")
+    return out
+
+
+@_tool(READ)
+async def get_schedule(schedule: str, live: bool = False) -> dict:
+    """One schedule's full weekly program (Monday to Sunday), present value and default.
+
+    live=true reads it from the station now instead of from the last discovery.
+    """
+    with closing(_conn()) as conn:
+        row = _schedule_row(conn, schedule)
+    if live:
+        await _command("read_schedule", payload={"schedule_id": row["id"]})
+        with closing(_conn()) as conn:
+            row = conn.execute("SELECT * FROM schedules WHERE id=?", (row["id"],)).fetchone()
+    return _schedule_public(row, detail=True)
+
+
+@_tool(LOCAL_WRITE)
+async def propose_schedule_change(schedule: str, day: str, periods: list[dict], reason: str) -> dict:
+    """Step 1 of 2: preview a change to one day of a weekly schedule. Nothing is written.
+
+    day: a weekday name ('Monday'). periods: the complete new program for that day, as
+    [{"time": "07:00", "value": "on"}, {"time": "18:00", "value": "off"}] (24-hour times; values
+    as on/off/occupied/unoccupied or numbers to match the schedule; "default" hands back to the
+    schedule default). An empty list clears the day. The schedule must be listed under
+    writes.schedules in config.yaml. Show the before/after preview to the user; only after they
+    agree, call confirm_schedule_change with the token. To change several days, propose each day.
+    """
+    if not CFG["writes"].get("enabled", True):
+        raise ToolError("Writes are turned off for this station (writes.enabled in config.yaml).")
+    if not (reason or "").strip():
+        raise ToolError("A reason is required; it goes in the audit log.")
+    with closing(_conn()) as conn:
+        row = _schedule_row(conn, schedule)
+        if row["name"] not in CFG.schedule_allowlist:
+            _audit(conn, "schedule_refused", obj=row["name"], reason=reason, result="not in writes.schedules")
+            raise ToolError(f"Refused: {row['name']} is not listed under writes.schedules in config.yaml, so Claude "
+                            "may not change it.")
+    data = await _command("read_schedule", payload={"schedule_id": row["id"]})
+    weekly = data["weekly"]
+    default = data.get("schedule_default")
+    entry = CFG.schedule_allowlist.get(row["name"]) or {}
+    try:
+        d = sched.parse_day(day)
+        new_day = sched.build_day(periods, sched.value_type(weekly, default), entry,
+                                  int(CFG["writes"].get("max_periods_per_day", 6)))
+    except sched.ScheduleError as exc:
+        raise ToolError(f"Refused: {exc}") from None
+    if sched.same_day(new_day, weekly[d]):
+        raise ToolError(f"{sched.DAYS[d].capitalize()} already reads {sched.describe_day(weekly[d])}. Nothing to change.")
+    token = secrets.token_urlsafe(9)
+    ttl = int(CFG["writes"]["token_ttl_s"])
+    preview = {
+        "schedule": row["name"], "day": sched.DAYS[d].capitalize(),
+        "before": sched.describe_day(weekly[d]), "after": sched.describe_day(new_day),
+        "default_value": default.get("value") if default else None,
+        "present_value_now": (data.get("present_value") or {}).get("value"),
+        "reason": reason.strip(),
+    }
+    warnings = []
+    if data.get("exceptions"):
+        warnings.append("This schedule has holiday/special-event exceptions; they still outrank the weekly program "
+                        "on their dates.")
+    warnings.append("This changes the weekly program every week from now on, not just this week.")
+    with closing(_conn()) as conn:
+        conn.execute("DELETE FROM pending_schedule_changes WHERE expires_ts < ?", (db.now(),))
+        conn.execute(
+            "INSERT INTO pending_schedule_changes(token, schedule_id, day, periods, base_weekly, reason, created_ts, "
+            "expires_ts, preview) VALUES (?,?,?,?,?,?,?,?,?)",
+            (token, row["id"], d, db.jd(new_day), db.jd(weekly), reason.strip(), db.now(), db.now() + ttl,
+             db.jd(preview)))
+        _audit(conn, "schedule_proposed", obj=row["name"], old_value=preview["before"], new_value=preview["after"],
+               reason=reason.strip(), result="awaiting confirmation", detail={"day": preview["day"]})
+    return {"status": "PREVIEW ONLY - nothing has been written", "preview": preview, "warnings": warnings,
+            "token": token, "token_expires_in_s": ttl,
+            "next": "Show this preview to the user. If they agree, call confirm_schedule_change with the token."}
+
+
+@_tool(EQUIPMENT_WRITE)
+async def confirm_schedule_change(token: str) -> dict:
+    """Step 2 of 2: write a previewed schedule change to the station, then read the schedule back.
+
+    Call only after the user has seen the propose_schedule_change preview and agreed. The poller
+    refuses if the schedule was changed on the station since the preview. Tokens work once and
+    expire after 2 minutes.
+    """
+    with closing(_conn()) as conn:
+        row = conn.execute("SELECT * FROM pending_schedule_changes WHERE token=?", (token.strip(),)).fetchone()
+        if row is None:
+            raise ToolError("Unknown token. Call propose_schedule_change again to get a fresh preview.")
+        if row["used_ts"] is not None:
+            raise ToolError("That token was already used. Call propose_schedule_change again for a new one.")
+        if row["expires_ts"] < db.now():
+            raise ToolError("That token has expired. Call propose_schedule_change again.")
+        srow = conn.execute("SELECT * FROM schedules WHERE id=?", (row["schedule_id"],)).fetchone()
+        if srow is None or srow["name"] not in CFG.schedule_allowlist:
+            raise ToolError("Refused: that schedule is no longer listed under writes.schedules in config.yaml.")
+        _require_poller(conn)
+        if conn.execute("UPDATE pending_schedule_changes SET used_ts=? WHERE token=? AND used_ts IS NULL",
+                        (db.now(), row["token"])).rowcount != 1:
+            raise ToolError("That token was already used.")
+    result = await _command("schedule_write", reason=row["reason"], payload={
+        "schedule_id": row["schedule_id"], "day": row["day"], "periods": db.jl(row["periods"], []),
+        "base_weekly": db.jl(row["base_weekly"], [])})
+    return {"status": "WRITTEN and read back", "schedule": result["schedule"], "day": result["day"].capitalize(),
+            "before": sched.describe_day(result["before"]), "after": sched.describe_day(result["after"]),
+            "present_value_now": (result.get("present_value") or {}).get("value"), "reason": row["reason"]}
+
+
+
+# ======================================================== fault detection
+@_tool(READ)
+def run_fault_checks(since: str = "-24h", end: str = "now", equip: str = "") -> dict:
+    """Run the fault-detection rules over stored history and say what looks wrong.
+
+    Rules: heating and cooling valves open together, a fan or pump whose status does not follow its
+    command, short cycling, a sensor stuck at one value, and readings outside physical limits.
+    Each finding names the equipment and points, how long it lasted and the evidence. Thresholds are
+    under fdd in config.yaml. These are leads for a technician to confirm, not diagnoses; they rely
+    on the point tags, so untagged points are not checked (see tag_coverage).
+    """
+    import fdd
+
+    start_ts = _parse_time(since, db.now() - 86400)
+    end_ts = _parse_time(end, db.now())
+    if end_ts <= start_ts:
+        raise ToolError("end must be after since.")
+    with closing(_conn()) as conn:
+        result = fdd.run(conn, dict(CFG["fdd"]), start_ts, end_ts, equip=equip or None)
+        cov = quality.coverage(conn)
+    for f in result["findings"]:
+        f["from"] = _iso(f.pop("first_ts", None))
+        f["to"] = _iso(f.pop("last_ts", None))
+    result["window"] = {"from": _iso(start_ts), "to": _iso(end_ts)}
+    result["count"] = len(result["findings"])
+    if not cov["complete"]:
+        result.setdefault("notes", []).append(
+            f"Tagging is {cov['resolved_pct']}% resolved, so some points may not have been checked.")
+    return result
+
+
+# ============================================================ commissioning
+def _cx_conn() -> sqlite3.Connection:
+    import cx
+
+    conn = _conn()
+    cx.init(conn)
+    conn.execute("CREATE TABLE IF NOT EXISTS cx_pending (token TEXT PRIMARY KEY, plan_id INTEGER NOT NULL, "
+                 "step_id TEXT NOT NULL, created_ts REAL, expires_ts REAL, used_ts REAL, step TEXT)")
+    return conn
+
+
+# the longest an active step may keep a point overridden before checking ends
+CX_MAX_ACTIVE_S = 240
+# (station, point id) of points an active commissioning step is driving right now
+_CX_HELD: set[tuple[str, int]] = set()
+
+
+def _refuse_if_under_test(point_row) -> None:
+    if (CFG.station, point_row["id"]) in _CX_HELD:
+        raise ToolError(f"{point_row['name']} is being driven by a commissioning test right now. Wait for the test "
+                        "to finish; it releases its overrides itself.")
+
+
+@_tool(LOCAL_WRITE)
+def cx_save_plan(plan: dict) -> dict:
+    """Save a commissioning test plan written from a sequence of operations (SOO). Nothing is written to equipment.
+
+    Turn the user's SOO into steps, each quoting the SOO clause it tests (soo_ref). Passive steps check
+    stored history or current values; active steps briefly override allowlisted points (setup) and check
+    the response. Plan shape:
+    {"title", "equip", "source": "<SOO text>", "steps": [{"id": "S1", "title", "soo_ref", "mode": "passive"|"active",
+      "setup": [{"point", "value"}], "settle_s": 10,
+      "expect": [{"point", "op": "=="|"!="|">"|">="|"<"|"<="|"between"|"approx"|"follows", "value", "value2",
+                  "tolerance", "ref_point", "within_s", "hold_s", "when": {"point", "op", "value"}}]}]}
+    "follows" means the point equals ref_point (status follows command). "when" limits a passive check to
+    times the condition is true (e.g. fan proven). on/off/active/inactive work as values. Include "id" (a
+    saved plan's number) to replace that plan. Show the user the plan before running active steps.
+    """
+    import cx
+
+    with closing(_cx_conn()) as conn:
+        try:
+            pid = cx.save_plan(conn, STATIONS[CFG.station], plan)
+        except ValueError as exc:
+            raise ToolError(f"Plan not saved: {exc}") from None
+        saved = cx.get_plan(conn, pid)
+    steps = saved.get("steps") or []
+    return {"plan_id": pid, "title": saved.get("title"), "equip": saved.get("equip"), "steps": len(steps),
+            "active_steps": [s["id"] for s in steps if s.get("mode") == "active"],
+            "passive_steps": [s["id"] for s in steps if s.get("mode") != "active"],
+            "next": "Run passive steps with cx_run_passive. Each active step needs cx_propose_test, the user's "
+                    "agreement, then cx_confirm_test."}
+
+
+@_tool(READ)
+def cx_list_plans() -> dict:
+    """Saved commissioning plans with their step counts and latest results."""
+    import cx
+
+    with closing(_cx_conn()) as conn:
+        plans = cx.list_plans(conn)
+    return {"count": len(plans), "plans": plans}
+
+
+@_tool(READ)
+def cx_get_plan(plan_id: int) -> dict:
+    """One commissioning plan in full: every step, its SOO clause, setup writes and expectations."""
+    import cx
+
+    with closing(_cx_conn()) as conn:
+        try:
+            return cx.get_plan(conn, int(plan_id))
+        except (KeyError, ValueError) as exc:
+            raise ToolError(f"No plan {plan_id}: {exc}") from None
+
+
+@_tool(LOCAL_WRITE)
+def cx_run_passive(plan_id: int, steps: list[str] | None = None, since: str = "-24h", end: str = "now") -> dict:
+    """Run passive commissioning steps against stored history (or current values). Nothing is written to equipment.
+
+    steps: step ids to run (default: every passive step). since/end set the history window
+    ('-24h', '-7d', ISO dates); since='now' checks current values only. Results are saved for the report.
+    """
+    import cx
+
+    start_ts = _parse_time(since, db.now() - 86400)
+    end_ts = _parse_time(end, db.now())
+    if end_ts < start_ts:
+        raise ToolError("end must not be before since.")
+    with closing(_cx_conn()) as conn:
+        try:
+            plan = cx.get_plan(conn, int(plan_id))
+        except (KeyError, ValueError) as exc:
+            raise ToolError(f"No plan {plan_id}: {exc}") from None
+        wanted = {s.strip().upper() for s in steps} if steps else None
+        results = []
+        for st in plan.get("steps") or []:
+            if wanted is not None and st["id"].upper() not in wanted:
+                continue
+            if st.get("mode") == "active":
+                if wanted is not None:
+                    results.append({"step_id": st["id"], "status": "not run",
+                                    "message": "Active step: use cx_propose_test and cx_confirm_test."})
+                continue
+            res = cx.evaluate_passive(conn, st, start_ts, end_ts)
+            cx.record_result(conn, int(plan_id), st["id"], "passive", res)
+            results.append(res)
+    counts = {k: sum(1 for r in results if r.get("status") == k) for k in ("pass", "fail", "skipped", "error")}
+    return {"plan_id": int(plan_id), "window": {"from": _iso(start_ts), "to": _iso(end_ts)}, "summary": counts,
+            "results": results}
+
+
+@_tool(LOCAL_WRITE)
+async def cx_propose_test(plan_id: int, step: str) -> dict:
+    """Step 1 of 2 for an ACTIVE commissioning step: preview every override it will make. Nothing is written.
+
+    Shows each setup write (point, test value, current value, priority), what will be checked and how long
+    the points stay overridden. Show this to the user; only after they agree call cx_confirm_test with the
+    token. All overrides are released when the step ends, pass or fail.
+    """
+    import cx
+
+    if not CFG["writes"].get("enabled", True):
+        raise ToolError("Writes are turned off for this station (writes.enabled in config.yaml).")
+    with closing(_cx_conn()) as conn:
+        try:
+            plan = cx.get_plan(conn, int(plan_id))
+        except (KeyError, ValueError) as exc:
+            raise ToolError(f"No plan {plan_id}: {exc}") from None
+        st = next((s for s in plan.get("steps") or [] if s["id"].upper() == step.strip().upper()), None)
+        if st is None:
+            raise ToolError(f"Plan {plan_id} has no step {step!r}.")
+        if st.get("mode") != "active":
+            raise ToolError(f"Step {st['id']} is passive; run it with cx_run_passive.")
+        writes = cx.describe_writes(conn, STATIONS[CFG.station], st)
+        refused = [w for w in writes if w.get("refused")]
+        if refused:
+            raise ToolError("Refused: " + "; ".join(f"{w['point']}: {w['refused']}" for w in refused))
+        longest = float(st.get("settle_s") or 0) + max(float(e.get("within_s") or 0) + float(e.get("hold_s") or 0)
+                                                       for e in st["expect"])
+        if longest > CX_MAX_ACTIVE_S:
+            raise ToolError(f"Step {st['id']} could keep points overridden for {longest:.0f} s; the limit is "
+                            f"{CX_MAX_ACTIVE_S} s. Shorten settle_s/within_s or split the step.")
+        token = secrets.token_urlsafe(9)
+        ttl = int(CFG["writes"]["token_ttl_s"])
+        conn.execute("DELETE FROM cx_pending WHERE expires_ts < ?", (db.now(),))
+        # the step exactly as previewed: confirm refuses if the saved plan changes in between
+        conn.execute("INSERT INTO cx_pending(token, plan_id, step_id, created_ts, expires_ts, step) VALUES (?,?,?,?,?,?)",
+                     (token, int(plan_id), st["id"], db.now(), db.now() + ttl, db.jd(st)))
+        _audit(conn, "cx_test_proposed", obj=f"plan {plan_id} {st['id']}", reason=st.get("title"),
+               result="awaiting confirmation", detail={"writes": writes})
+    kinds = None
+    with closing(_conn()) as conn:
+        kinds = cx.point_kinds(conn, st)
+    return {"status": "PREVIEW ONLY - nothing has been written", "plan_id": int(plan_id), "step": st["id"],
+            "title": st.get("title"), "soo_ref": st.get("soo_ref"), "writes": writes,
+            "checks": [cx.describe(e, kinds) for e in st["expect"]],
+            "max_override_time_s": round(longest), "release": "Every override is released when the step ends.",
+            "token": token, "token_expires_in_s": ttl,
+            "next": "Show this preview to the user. If they agree, call cx_confirm_test with the token."}
+
+
+@_tool(EQUIPMENT_WRITE)
+async def cx_confirm_test(token: str) -> dict:
+    """Step 2 of 2: run a previewed ACTIVE commissioning step on the equipment, then release its overrides.
+
+    Call only after the user has seen the cx_propose_test preview and agreed. Each setup point is checked
+    first: the step is refused if this server already overrides it or something else holds its write
+    priority, so a test never clears someone else's override. The result is saved for the report.
+    """
+    import cx
+
+    with closing(_cx_conn()) as conn:
+        row = conn.execute("SELECT * FROM cx_pending WHERE token=?", (token.strip(),)).fetchone()
+        if row is None:
+            raise ToolError("Unknown token. Call cx_propose_test again.")
+        if row["used_ts"] is not None:
+            raise ToolError("That token was already used. Call cx_propose_test again for a new one.")
+        if row["expires_ts"] < db.now():
+            raise ToolError("That token has expired. Call cx_propose_test again.")
+        plan = cx.get_plan(conn, row["plan_id"])
+        st = next((s for s in plan["steps"] if s["id"] == row["step_id"]), None)
+        if st is None or db.jd(st) != row["step"]:
+            raise ToolError("Refused: the plan was changed after the preview, so this step may no longer match what "
+                            "the user agreed to. Call cx_propose_test again.")
+        try:  # the allowlist may have changed since the preview
+            cx.validate_plan(conn, STATIONS[CFG.station], {**plan, "steps": [st]})
+        except ValueError as exc:
+            raise ToolError(f"Refused: {exc}") from None
+        _require_poller(conn)
+        points = {s["point"]: _point(conn, s["point"]) for s in st.get("setup") or []}
+        held = [n for n, p in points.items()
+                if conn.execute("SELECT 1 FROM active_overrides WHERE point_id=?", (p["id"],)).fetchone()]
+        if held:
+            raise ToolError(f"Refused: {', '.join(held)} already carries an override from this server. Release it "
+                            "first, or the test's release would remove it.")
+        if conn.execute("UPDATE cx_pending SET used_ts=? WHERE token=? AND used_ts IS NULL",
+                        (db.now(), row["token"])).rowcount != 1:
+            raise ToolError("That token was already used.")
+        kinds = cx.point_kinds(conn, st)
+    prio = CFG.write_priority
+    for name, p in points.items():
+        snap = await _command("priority_array", p["id"])
+        pa = snap.get("priority_array") or []
+        if len(pa) >= prio and pa[prio - 1] is not None:
+            raise ToolError(f"Refused: priority {prio} of {name} already holds {pa[prio - 1]!r} from another source. "
+                            "The test's release would clear it, so nothing was written.")
+
+    async def override(name: str, value: Any, reason: str) -> dict:
+        p = points[name]
+        try:
+            entry = overrides.check_allowed(CFG, p)
+            val = overrides.coerce_value(p, value, entry)
+        except overrides.OverrideRefused as exc:
+            raise ToolError(f"Refused: {exc}") from None
+        res = await _command("override", p["id"], val, prio, reason)
+        if not res.get("in_control"):
+            raise ToolError(f"{name}: a higher priority ({res.get('active_priority')}) is in control, so the test "
+                            "cannot drive it.")
+        return res
+
+    async def release(name: str, reason: str) -> dict:
+        return await _command("release", points[name]["id"], None, prio, reason)
+
+    async def read(name: str) -> dict:
+        with closing(_conn()) as conn:
+            p = _point(conn, name)
+        snap = await _command("read", p["id"])
+        return {"value": snap.get("value"), "ts": snap.get("ts")}
+
+    held = {(CFG.station, p["id"]) for p in points.values()}
+    if held & _CX_HELD:
+        raise ToolError("Another commissioning test is driving one of these points right now.")
+    _CX_HELD.update(held)
+    try:
+        result = await cx.run_active_step(st, override=override, release=release, read=read, kinds=kinds)
+    finally:
+        _CX_HELD.difference_update(held)
+    with closing(_cx_conn()) as conn:
+        cx.record_result(conn, row["plan_id"], st["id"], "active", result)
+        _audit(conn, "cx_test", obj=f"plan {row['plan_id']} {st['id']}", reason=st.get("title"),
+               result=result.get("status"), detail={"unreleased": result.get("unreleased")})
+    return result
+
+
+@_tool(LOCAL_WRITE)
+def cx_report(plan_id: int, save: bool = True) -> dict:
+    """Commissioning report for a plan: pass/fail per step with evidence, deficiencies and what was not tested.
+
+    Uses the latest result of each step. save=true also writes it to reports/<station>/cx_<plan>_<date>.md.
+    Returns Markdown; offer to turn it into a document for the user.
+    """
+    import cx
+
+    with closing(_cx_conn()) as conn:
+        try:
+            md = cx.report_markdown(conn, int(plan_id), CFG["site"]["name"], _tz(), priority=CFG.write_priority)
+        except (KeyError, ValueError) as exc:
+            raise ToolError(f"No plan {plan_id}: {exc}") from None
+    path = None
+    if save:
+        folder = CFG.reports_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"cx_{int(plan_id)}_{datetime.now(_tz()):%Y-%m-%d_%H%M}.md"
+        path.write_text(md, encoding="utf-8")
+    return {"plan_id": int(plan_id), "saved_to": str(path) if path else None, "markdown": md}
+
+
+# ================================================================ reports
+@_tool(LOCAL_WRITE)
+def building_report(days: float = 7.0, save: bool = True) -> dict:
+    """Building health report for the station: communication and station load, alarms, faults found by
+    the fault rules, overrides and schedule changes, tagging coverage and commissioning results.
+
+    Covers the last `days` days of stored data. save=true also writes it to reports/<station>/<date>.md.
+    Returns the report as Markdown; show it to the user or turn it into a document.
+    """
+    import report
+
+    if not 0.05 <= days <= 366:
+        raise ToolError("days must be between 0.05 and 366.")
+    md, path = report.run_for(STATIONS[CFG.station], days, save=save)
+    return {"station": CFG.station, "days": days, "saved_to": str(path) if path else None, "markdown": md}
 
 
 if __name__ == "__main__":

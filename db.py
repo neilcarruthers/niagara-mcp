@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 OBJ_SHORT = {
     "analog-input": "AI", "analog-output": "AO", "analog-value": "AV",
@@ -183,7 +183,49 @@ CREATE TABLE IF NOT EXISTS station_history (
     log_id INTEGER NOT NULL, ts REAL NOT NULL, value REAL, flags TEXT,
     PRIMARY KEY (log_id, ts)
 ) WITHOUT ROWID;
+
+-- Alarms: one row per spell of a point being in alarm or in fault, from its status flags.
+CREATE TABLE IF NOT EXISTS alarms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    point_id INTEGER NOT NULL,
+    kind TEXT NOT NULL,                  -- in-alarm | fault
+    start_ts REAL NOT NULL,
+    end_ts REAL,                         -- NULL while still active
+    start_value REAL, end_value REAL,
+    event_state TEXT                     -- the point's event-state when the alarm began, if readable
+);
+CREATE INDEX IF NOT EXISTS alarms_open ON alarms(end_ts);
+CREATE INDEX IF NOT EXISTS alarms_point ON alarms(point_id, start_ts);
+
+-- BACnet Schedule objects in the export table.
+CREATE TABLE IF NOT EXISTS schedules (
+    id INTEGER PRIMARY KEY,
+    instance INTEGER NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    present_value TEXT,                  -- JSON {type, value}
+    schedule_default TEXT,               -- JSON {type, value}
+    weekly TEXT,                         -- JSON: 7 days, Monday first, each [{time, type, value}]
+    exceptions INTEGER,                  -- number of exception-schedule entries (NULL = not readable)
+    refs TEXT NOT NULL DEFAULT '[]',     -- objects the schedule writes, as short ids
+    present INTEGER NOT NULL DEFAULT 1,
+    read_ts REAL, error TEXT
+);
+
+CREATE TABLE IF NOT EXISTS pending_schedule_changes (
+    token TEXT PRIMARY KEY,
+    schedule_id INTEGER NOT NULL,
+    day INTEGER NOT NULL,                -- 0 = Monday
+    periods TEXT NOT NULL,               -- JSON [{time, type, value}]
+    base_weekly TEXT NOT NULL,           -- the weekly schedule the preview was built from
+    reason TEXT, created_ts REAL, expires_ts REAL, used_ts REAL, preview TEXT
+);
 """
+
+# columns added after the first release: (table, column, declaration)
+MIGRATIONS = [
+    ("commands", "payload", "TEXT"),
+]
 
 
 def now() -> float:
@@ -225,6 +267,16 @@ def connect(path: str | Path) -> sqlite3.Connection:
 
 def init(conn: sqlite3.Connection, cfg=None) -> None:
     conn.executescript(SCHEMA)
+    for table, column, decl in MIGRATIONS:
+        cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            try:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            except sqlite3.OperationalError as exc:  # another process added it first
+                if "duplicate column" not in str(exc).lower():
+                    raise
+    conn.execute("UPDATE meta SET value=? WHERE key='schema_version' AND CAST(value AS INTEGER) < ?",
+                 (str(SCHEMA_VERSION), SCHEMA_VERSION))
     conn.execute(
         "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
     )
@@ -385,10 +437,11 @@ def enqueue_command(
     value: float | None = None,
     priority: int | None = None,
     reason: str | None = None,
+    payload: dict | None = None,
 ) -> int:
     cur = conn.execute(
-        "INSERT INTO commands(kind, point_id, value, priority, reason, requested_ts) VALUES (?,?,?,?,?,?)",
-        (kind, point_id, value, priority, reason, now()),
+        "INSERT INTO commands(kind, point_id, value, priority, reason, requested_ts, payload) VALUES (?,?,?,?,?,?,?)",
+        (kind, point_id, value, priority, reason, now(), None if payload is None else jd(payload)),
     )
     return int(cur.lastrowid)
 

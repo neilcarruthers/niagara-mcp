@@ -2,10 +2,27 @@
 # It starts at logon, runs without a window, and restarts a minute after any failure.
 #   powershell -ExecutionPolicy Bypass -File install_poller_task.ps1
 #   powershell -ExecutionPolicy Bypass -File install_poller_task.ps1 -Remove
-param([switch]$Remove)
+# With several stations in config.yaml, register one task per station:
+#   powershell -ExecutionPolicy Bypass -File install_poller_task.ps1 -Station plant
+#   powershell -ExecutionPolicy Bypass -File install_poller_task.ps1 -All
+param([switch]$Remove, [string]$Station = "", [switch]$All)
 $ErrorActionPreference = "Stop"
-$name = "niagara-mcp poller"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$pythonw = Join-Path $root ".venv\Scripts\pythonw.exe"
+$python = Join-Path $root ".venv\Scripts\python.exe"
+
+if ($All) {
+    if (-not (Test-Path $python)) { throw "Run setup.bat first: $python not found." }
+    $names = & $python -c "import sys; sys.path.insert(0, r'$root'); from config import station_names; print('\n'.join(station_names()))"
+    foreach ($n in $names) {
+        $stationArg = if ($n -eq "default") { "" } else { $n }
+        if ($Remove) { & $PSCommandPath -Remove -Station $stationArg } else { & $PSCommandPath -Station $stationArg }
+    }
+    exit 0
+}
+
+$name = if ($Station) { "niagara-mcp poller ($Station)" } else { "niagara-mcp poller" }
+$log = if ($Station) { "logs\poller_$Station.log" } else { "logs\poller.log" }
 
 if ($Remove) {
     Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
@@ -14,10 +31,11 @@ if ($Remove) {
     exit 0
 }
 
-$pythonw = Join-Path $root ".venv\Scripts\pythonw.exe"
 if (-not (Test-Path $pythonw)) { throw "Run setup.bat first: $pythonw not found." }
 
-$action = New-ScheduledTaskAction -Execute $pythonw -Argument "`"$(Join-Path $root 'poller.py')`"" -WorkingDirectory $root
+$pollerArgs = "`"$(Join-Path $root 'poller.py')`""
+if ($Station) { $pollerArgs += " --station $Station" }
+$action = New-ScheduledTaskAction -Execute $pythonw -Argument $pollerArgs -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
@@ -32,6 +50,6 @@ try {
 }
 Start-ScheduledTask -TaskName $name
 Write-Host "Scheduled task '$name' is registered and started."
-Write-Host "Log: $(Join-Path $root 'logs\poller.log')"
-Write-Host "Close any run_poller.bat window first: only one poller can hold UDP 47808."
+Write-Host "Log: $(Join-Path $root $log)"
+Write-Host "Close any run_poller.bat window for the same station first: only one poller can hold its UDP port."
 Write-Host "Laptop sleep stops polling. To keep it awake on AC power:  powercfg /change standby-timeout-ac 0"
