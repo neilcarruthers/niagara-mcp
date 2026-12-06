@@ -134,12 +134,23 @@ It starts at logon with no window and restarts after a failure. Close the `run_p
 | Drawings | `drawing_extract_schema`, `load_drawing_extract`, `crosscheck_drawing_pdf`, `review_graph`, `approve_graph`, `trace`, `get_equip_graph` |
 | Stations | `list_stations` (every tool also takes an optional `station`) |
 | Alarms | `list_alarms` |
-| Schedules | `list_schedules`, `get_schedule`, `propose_schedule_change`, `confirm_schedule_change` |
+| Schedules | `list_schedules`, `get_schedule`, `propose_schedule_change`, `confirm_schedule_change`, `propose_schedule_exception`, `confirm_schedule_exception` |
 | Faults | `run_fault_checks` |
 | Commissioning | `cx_save_plan`, `cx_list_plans`, `cx_get_plan`, `cx_run_passive`, `cx_propose_test`, `cx_confirm_test`, `cx_report` |
+| Energy | `energy_summary` |
 | Reports | `building_report` |
 
 Values come from the last poll (60 s by default). `read_point` with `live=true` forces a fresh BACnet read.
+
+## Station identity and Niagara version
+
+At each discovery the poller reads the controller's device object: vendor, model, firmware and software version. `get_station_health` and `list_stations` show it.
+
+For a JACE, the Niagara version is picked out and explained:
+
+- whether it is 4.15, the last Niagara 4 release and Tridium's long-term support release
+- or an older 4.x that will need an upgrade path
+- or Niagara 5, which this tool talks to over plain BACnet but has not yet been tested against
 
 ## Several stations, and controllers that are not JACEs
 
@@ -171,6 +182,8 @@ On every poll the poller checks each point's BACnet status flags. A point whose 
 
 Niagara sets `in-alarm` on an exported point whose component has an alarm extension in alarm. Points without alarm extensions never alarm here.
 
+An alarm that clears and comes back within two minutes is kept as one alarm, with a flap count. This stops a flickering point from filling the list. The two minutes are set by `alarms.flap_window_s`.
+
 ## Schedules
 
 BACnet Schedule objects in the export table are read at each discovery. In Workbench, export BooleanSchedule / NumericSchedule components as Schedule objects.
@@ -183,7 +196,14 @@ Before writing, the poller checks two things:
 - the schedule's name
 - that the station's copy still matches the one the preview was built from
 
-If someone changed the schedule in Workbench in between, nothing is written. Holiday and special-event exceptions are shown as a count only; they are not edited here.
+If someone changed the schedule in Workbench in between, nothing is written.
+
+**Holidays and special events.** `get_schedule` lists the schedule's exceptions: dates, date ranges, patterns and calendar references, each with its priority and program. `propose_schedule_exception` and `confirm_schedule_exception` can:
+
+- **Add** a date or date range, for example "closed 2026-12-24 to 2027-01-02", or `*-12-25` for every Christmas.
+- **Remove** any exception by its number.
+
+The same rules apply as for the weekly program: allowlist, value limits, two steps, and a check that nothing changed on the station since the preview. Exceptions you don't touch are written back exactly as the station sent them.
 
 ## Fault detection
 
@@ -239,13 +259,31 @@ A step is refused before anything is written if:
 
 `cx_report` writes the commissioning report: pass/fail per step, evidence, deficiencies and what was not tested. It is saved to `reports\<station>\`.
 
+## Energy
+
+`energy_summary` reports electricity use from the station's meters: kWh counters, kW demand points, and the station's own meter histories. It gives:
+
+- kWh per day
+- peak kW and when it happened
+- baseload (10th percentile of hourly kW)
+- how much was used outside occupied hours
+
+It also gives a cost when `energy.rate_per_kwh` is set. Occupied hours are under `energy` in `config.yaml` (default Mon–Fri 07:00–18:00, site time).
+
+- **Counter resets and glitches:** a counter that resets is handled. An impossible jump is dropped, with a note.
+- **Gaps:** a value is trusted for at most an hour, so outages are not counted as use.
+- **Double counting:** when a kW and a kWh point measure the same meter, only the kWh one goes in the totals.
+
+The building report includes an energy section.
+
 ## Weekly building health report
 
 `building_report` writes one Markdown page per station covering:
 
-- communication and station load
+- communication, station load and software version
 - active and frequent alarms
 - fault findings
+- energy use
 - overrides still in place, and changes made through the tool
 - tagging coverage
 - commissioning results
@@ -346,9 +384,10 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 | `fdd.py` | Fault-detection rules. |
 | `cx.py` | Commissioning plans, passive checks, active test runner, report. |
 | `s223.py` | ASHRAE 223P model export and validation. |
+| `energy.py` | Meter discovery and energy summaries. |
 | `report.py`, `install_report_task.ps1` | Building health report, and its weekly scheduled task. |
 | `sim_jace.py`, `config.sim.yaml`, `config.multi.yaml` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller) and configs for one and two stations. |
-| `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_s223.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
+| `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_energy.py`, `test_s223.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
 | `setup.bat` / `setup.ps1`, `setup.sh` | One-step install for Windows, and for Linux/macOS. |
 | `run_poller.bat`, `run_sim.bat`, `run_poller_sim.bat`, `install_poller_task.ps1` | Windows helpers: poller in a window, simulator, always-on scheduled task. |
 

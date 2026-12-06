@@ -56,9 +56,11 @@ def parse_time(text: Any) -> str:
     return f"{h:02d}:{mi:02d}" + (f":{int(s):02d}" if s is not None and int(s) else "")
 
 
-def time_key(text: str) -> tuple[int, int, int]:
-    parts = [int(p) for p in text.split(":")] + [0, 0]
-    return parts[0], parts[1], parts[2]
+def time_key(text: str) -> tuple[int, int, int, int]:
+    """'HH:MM', 'HH:MM:SS' or 'HH:MM:SS.hh' -> (h, m, s, hundredths)."""
+    hms, _, hs = str(text).partition(".")
+    parts = [int(p) for p in hms.split(":")] + [0, 0]
+    return parts[0], parts[1], parts[2], int(hs or 0)
 
 
 def value_type(weekly: list[list[dict]], default: dict | None) -> str | None:
@@ -189,6 +191,8 @@ def same_day(a: list[dict], b: list[dict]) -> bool:
             return False
         if (x.get("type") == "null") != (y.get("type") == "null"):
             return False
+        if x.get("type") != y.get("type"):
+            return False
         if x.get("type") == "real" or y.get("type") == "real":
             if not _num_eq(x.get("value"), y.get("value")):
                 return False
@@ -230,3 +234,97 @@ def value_at(weekly: list[list[dict]], default: dict | None, day: int, hhmm: str
     if current is None or current.get("type") == "null":
         return default
     return current
+
+
+# ------------------------------------------------------------ exceptions
+# An exception-schedule entry (BACnet SpecialEvent) in plain form:
+#   {"kind": "date", "date": "2026-12-25"}              one day ("*-12-25" = every year)
+#   {"kind": "date_range", "start": "2026-12-24", "end": "2027-01-02"}
+#   {"kind": "weekday_pattern", "pattern": "..."}        read only
+#   {"kind": "calendar", "calendar": "calendar:1"}       read only
+# plus "priority" (1 = highest, 16 = lowest) and "periods" ([{time, type, value}], like a day).
+MAX_EXCEPTIONS = 64
+
+
+def parse_date(text: Any, allow_any_year: bool = True) -> str:
+    """'2026-12-25', 'Dec 25 2026', '*-12-25' (every year) -> 'YYYY-MM-DD' or '*-MM-DD'."""
+    from datetime import date, datetime
+
+    t = str(text or "").strip()
+    m = re.fullmatch(r"\*-(\d{1,2})-(\d{1,2})", t)
+    if m:
+        if not allow_any_year:
+            raise ScheduleError("Give a full date (YYYY-MM-DD) here.")
+        mo, d = int(m.group(1)), int(m.group(2))
+        try:
+            date(2024, mo, d)  # a leap year, so Feb 29 is allowed as a yearly date
+        except ValueError:
+            raise ScheduleError(f"{text!r} is not a valid month and day.") from None
+        return f"*-{mo:02d}-{d:02d}"
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%b %d %Y", "%B %d %Y", "%d %b %Y", "%d %B %Y"):
+        try:
+            dt = datetime.strptime(t.replace(",", ""), fmt).date()
+        except ValueError:
+            continue
+        # BACnet dates carry the year as one byte from 1900; 2155 would read as "any year"
+        if not 1990 <= dt.year <= 2150:
+            raise ScheduleError(f"{text!r}: give a year between 1990 and 2150.")
+        return dt.isoformat()
+    raise ScheduleError(f"Could not read the date {text!r}. Use YYYY-MM-DD (or *-MM-DD for every year).")
+
+
+def date_key(text: str) -> tuple[int, int, int]:
+    y, m, d = text.split("-")
+    return (0 if y == "*" else int(y), int(m), int(d))
+
+
+def build_exception(date: Any, end_date: Any, periods: list, priority: Any, vtype: str | None,
+                    limits: dict | list | None, max_periods: int) -> dict:
+    """A new date or date-range exception from the user's input, validated."""
+    if isinstance(priority, bool) or (isinstance(priority, float) and not priority.is_integer()):
+        raise ScheduleError("priority must be a whole number from 1 (highest) to 16 (lowest).")
+    try:
+        prio = int(str(priority).strip()) if isinstance(priority, str) else int(priority)
+    except (TypeError, ValueError):
+        raise ScheduleError("priority must be a whole number from 1 (highest) to 16 (lowest).") from None
+    if not 1 <= prio <= 16:
+        raise ScheduleError("priority must be from 1 (highest) to 16 (lowest).")
+    start = parse_date(date)
+    day = build_day(periods, vtype, limits, max_periods)
+    if not day:
+        raise ScheduleError("An exception needs at least one time and value, e.g. [{\"time\": \"00:00\", \"value\": \"off\"}].")
+    if end_date in (None, "") or parse_date(end_date) == start:
+        return {"kind": "date", "date": start, "priority": prio, "periods": day}
+    end = parse_date(end_date, allow_any_year=False)
+    if start.startswith("*"):
+        raise ScheduleError("A date range needs full dates (YYYY-MM-DD) at both ends.")
+    if date_key(end) < date_key(start):
+        raise ScheduleError("The end date is before the start date.")
+    return {"kind": "date_range", "start": start, "end": end, "priority": prio, "periods": day}
+
+
+def same_exception(a: dict, b: dict) -> bool:
+    keys = ("kind", "date", "start", "end", "pattern", "calendar", "priority")
+    return all(a.get(k) == b.get(k) for k in keys) and same_day(a.get("periods") or [], b.get("periods") or [])
+
+
+def same_exceptions(a: list[dict], b: list[dict]) -> bool:
+    return len(a) == len(b) and all(same_exception(x, y) for x, y in zip(a, b, strict=True))
+
+
+def describe_when(e: dict) -> str:
+    kind = e.get("kind")
+    if kind == "date":
+        d = e["date"]
+        return f"every year on {d[2:]}" if d.startswith("*") else d
+    if kind == "date_range":
+        return f"{e['start']} to {e['end']}"
+    if kind == "weekday_pattern":
+        return f"pattern {e.get('pattern')}"
+    if kind == "calendar":
+        return f"days in {e.get('calendar')}"
+    return str(kind)
+
+
+def describe_exception(e: dict, labels: dict | None = None) -> str:
+    return f"{describe_when(e)} (priority {e.get('priority')}): {describe_day(e.get('periods') or [], labels)}"

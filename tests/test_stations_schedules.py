@@ -194,6 +194,98 @@ check(sched.describe_day(weekly[0]) == "07:00 -> 1, 18:00 -> 0" and sched.descri
 check(sched.value_at(weekly, default, 0, "12:00")["value"] == 1 and sched.value_at(weekly, default, 0, "06:00") == default
       and sched.value_at(weekly, default, 5, "12:00") == default, "value at a time falls back to the default")
 
+check(raises(lambda: config.load_stations(write("""
+    stations:
+      a: {bacnet: {jace_address: 10.0.0.1, local_ip: auto, local_port: 47808}}
+      b: {bacnet: {jace_address: 10.0.0.2, local_ip: 10.0.0.50/24, local_port: 47808}}
+""")), "local UDP port"), "local_ip auto and an explicit address on the same port clash")
+check(raises(lambda: config.load_stations(write("""
+    stations:
+      a: {bacnet: {jace_address: 10.0.0.1}, paths: {db: data/x.db}}
+      b: {bacnet: {jace_address: 10.0.0.2}, paths: {db: data/../data/x.db}}
+""")), "share paths.db"), "two spellings of the same database path are caught")
+
+print("Schedules: exceptions")
+check(sched.parse_date("2026-12-25") == "2026-12-25" and sched.parse_date("Dec 25, 2026") == "2026-12-25"
+      and sched.parse_date("*-12-25") == "*-12-25" and sched.parse_date("*-02-29") == "*-02-29", "exception dates")
+check(refused(lambda: sched.parse_date("2026-13-01"), "Could not read") and refused(lambda: sched.parse_date("*-02-30"), "not a valid"),
+      "bad exception dates refused")
+OFF = [{"time": "00:00", "value": "off"}]
+e1 = sched.build_exception("2026-12-25", "", OFF, 10, "enumerated", None, 6)
+check(e1 == {"kind": "date", "date": "2026-12-25", "priority": 10,
+             "periods": [{"time": "00:00", "type": "enumerated", "value": 0}]}, "single-day exception", str(e1))
+e2 = sched.build_exception("2026-12-24", "2027-01-02", OFF, 12, "enumerated", None, 6)
+check(e2["kind"] == "date_range" and e2["start"] == "2026-12-24" and e2["end"] == "2027-01-02", "date-range exception")
+check(refused(lambda: sched.build_exception("2027-01-02", "2026-12-24", OFF, 10, "enumerated", None, 6), "before the start"),
+      "a range that ends before it starts is refused")
+check(refused(lambda: sched.build_exception("*-12-24", "2026-12-26", OFF, 10, "enumerated", None, 6), "full dates"),
+      "a yearly date cannot start a range")
+check(refused(lambda: sched.build_exception("2026-12-25", "", OFF, 0, "enumerated", None, 6), "1 (highest)")
+      and refused(lambda: sched.build_exception("2026-12-25", "", OFF, 17, "enumerated", None, 6), "1 (highest)"),
+      "exception priority must be 1-16")
+check(refused(lambda: sched.build_exception("2026-12-25", "", [{"time": "0:00", "value": 30}], 10, "real",
+                                            {"min": 15, "max": 26}, 6), "outside the limits"),
+      "exception values obey the schedule's limits")
+check(sched.same_exceptions([e1, e2], [dict(e1), dict(e2)]) and not sched.same_exceptions([e1], [e2]), "exception lists compare")
+check(sched.describe_exception(e2) == "2026-12-24 to 2027-01-02 (priority 12): 00:00 -> 0"
+      and sched.describe_when({"kind": "date", "date": "*-12-25"}) == "every year on 12-25", "exceptions described in plain text")
+
+check(refused(lambda: sched.parse_date("2155-12-25"), "between 1990 and 2150") and refused(lambda: sched.parse_date("1899-01-01"), "between"),
+      "years BACnet cannot carry are refused (2155 would read as any year)")
+check(refused(lambda: sched.build_exception("2026-12-25", "", [], 10, "enumerated", None, 6), "at least one time"),
+      "an exception with no program is refused")
+check(refused(lambda: sched.build_exception("2026-12-25", "", OFF, True, "enumerated", None, 6), "whole number")
+      and refused(lambda: sched.build_exception("2026-12-25", "", OFF, 10.5, "enumerated", None, 6), "whole number"),
+      "exception priority must be a real whole number")
+check(not sched.same_day([{"time": "07:00", "type": "real", "value": 1}], [{"time": "07:00", "type": "enumerated", "value": 1}])
+      and not sched.same_day([{"time": "07:00:00.50", "type": "enumerated", "value": 1}], [{"time": "07:00", "type": "enumerated", "value": 1}]),
+      "value types and hundredths of a second are compared")
+import bacnet_client as bc  # noqa: E402
+from bacpypes3.primitivedata import Date as _D  # noqa: E402
+
+check(bc._date_text(_D((255, 255, 255, 1))) == "*-*-* (mon)" and bc._date_text(_D((126, 12, 25, 255))) == "2026-12-25"
+      and bc._date_text(_D((255, 13, 32, 255))) == "*-odd-last", "BACnet dates rendered with wildcards and day of week")
+try:
+    bc._date_wire("2155-12-25")
+    check(False, "a year that would wrap is never written")
+except bc.BacnetError:
+    check(True, "a year that would wrap is never written")
+
+print("Alarms: flapping")
+import poller as poller_mod  # noqa: E402
+
+pdir = Path(tempfile.mkdtemp())
+pc = config.load_config(write(f"""
+    bacnet: {{jace_address: 10.0.0.1}}
+    paths: {{db: {pdir}/a.db, audit_log: {pdir}/audit.log, logs: {pdir}/logs}}
+"""))
+pl = poller_mod.Poller(pc)
+pl.conn.execute("INSERT INTO points(id, object_type, instance, name) VALUES (1, 'analog-input', 1, 'AHU1_SAT')")
+pt = pl.conn.execute("SELECT * FROM points WHERE id=1").fetchone()
+
+
+class R:
+    def __init__(self, flags):
+        self.status_flags, self.value, self.error = flags, 20.0, None
+
+
+for ts, flags in ((1000, "in-alarm"), (1010, ""), (1030, "in-alarm"), (1040, ""), (1060, "in-alarm"), (1100, ""),
+                  (1500, "in-alarm")):
+    pl._track_alarms(pt, R(flags), ts)
+rows = pl.conn.execute("SELECT start_ts, end_ts, flaps FROM alarms ORDER BY id").fetchall()
+check([tuple(r) for r in rows] == [(1000, 1100, 2), (1500, None, 0)],
+      "an alarm that comes back within the flap window is one alarm with a flap count", str([tuple(r) for r in rows]))
+pl.conn.execute("INSERT INTO points(id, object_type, instance, name) VALUES (2, 'binary-input', 2, 'EF1_Sts')")
+pt2 = pl.conn.execute("SELECT * FROM points WHERE id=2").fetchone()
+t0 = 5000
+for k in range(30):  # chatters every 30 s for 15 min: capped at 20 flaps per row
+    pl._track_alarms(pt2, R("in-alarm"), t0 + k * 30)
+    pl._track_alarms(pt2, R(""), t0 + k * 30 + 10)
+rows = pl.conn.execute("SELECT flaps FROM alarms WHERE point_id=2 ORDER BY id").fetchall()
+check([r["flaps"] for r in rows] == [20, 8], "a flap chain is capped, so long chatter still shows as new alarms",
+      str([r["flaps"] for r in rows]))
+pl.conn.close()
+
 passed = sum(RESULTS)
 print(f"\n{passed} of {len(RESULTS)} checks passed")
 print("ALL PASSED" if passed == len(RESULTS) else "SOME CHECKS FAILED")

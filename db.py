@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 OBJ_SHORT = {
     "analog-input": "AI", "analog-output": "AO", "analog-value": "AV",
@@ -212,6 +212,16 @@ CREATE TABLE IF NOT EXISTS schedules (
     read_ts REAL, error TEXT
 );
 
+CREATE TABLE IF NOT EXISTS pending_exception_changes (
+    token TEXT PRIMARY KEY,
+    schedule_id INTEGER NOT NULL,
+    action TEXT NOT NULL,                -- add | remove
+    idx INTEGER,                         -- the entry removed (remove only)
+    entry TEXT,                          -- the entry added, or the one being removed, as previewed
+    base_exceptions TEXT NOT NULL,       -- the exception list the preview was built from
+    reason TEXT, created_ts REAL, expires_ts REAL, used_ts REAL, preview TEXT
+);
+
 CREATE TABLE IF NOT EXISTS pending_schedule_changes (
     token TEXT PRIMARY KEY,
     schedule_id INTEGER NOT NULL,
@@ -225,6 +235,8 @@ CREATE TABLE IF NOT EXISTS pending_schedule_changes (
 # columns added after the first release: (table, column, declaration)
 MIGRATIONS = [
     ("commands", "payload", "TEXT"),
+    ("schedules", "exception_list", "TEXT"),        # JSON: exception-schedule entries (see schedules.py)
+    ("alarms", "flaps", "INTEGER NOT NULL DEFAULT 0"),  # times it cleared and came back straight away
 ]
 
 

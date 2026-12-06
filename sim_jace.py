@@ -91,10 +91,15 @@ EXTRA_POINTS = [
     ("RTU2_ZNT", "AI", 43, "degreesCelsius", 22.0, "Zone temperature", False, 0.1),  # alarm that clears
     ("EF1_Cmd", "BO", 12, None, 0, "Exhaust fan start/stop", True, 0.0),
     ("EF1_Sts", "BI", 12, None, 0, "Exhaust fan status", False, 0.0),        # follows EF1_Cmd after 2 s
+    ("Main_kW", "AI", 44, "kilowatts", 85.0, "Main electrical demand", False, 8.0),
+    ("Main_kWh", "AI", 45, "kilowattHours", 152340.0, "Main electrical energy", False, 0.0),  # counts up
 ]
 ALARM_ALWAYS = {"RTU2_Filter_DP"}
 ALARM_WINDOW = {"RTU2_ZNT": (8.0, 30.0)}  # in alarm from 8 s to 30 s after start
 FAULT_ALWAYS = {"RTU2_OAT"}
+
+# Exceptions on Occ_Sched_AHU1: closed every Christmas Day (priority 10)
+SCHEDULE_EXCEPTIONS = {1: [("*-12-25", 10, [("00:00", 0)])]}
 
 # (instance, name, values: (type, on, off), weekday on/off times, description)
 SCHEDULES = [
@@ -239,7 +244,7 @@ def install_histories(app, tz, store: dict) -> dict:
 
 def build_schedules(app) -> list:
     """BACnet Schedule objects (weekdays on/off, weekends empty) that write to nothing."""
-    from bacpypes3.basetypes import DailySchedule, DateRange, TimeValue
+    from bacpypes3.basetypes import CalendarEntry, DailySchedule, DateRange, SpecialEvent, SpecialEventPeriod, TimeValue
     from bacpypes3.local.schedule import ScheduleObject
     from bacpypes3.primitivedata import Date, Enumerated, Real, Time
 
@@ -251,11 +256,19 @@ def build_schedules(app) -> list:
         weekday = DailySchedule(daySchedule=[TimeValue(time=Time(f"{t_on}:00"), value=wire(on)),
                                              TimeValue(time=Time(f"{t_off}:00"), value=wire(off))])
         weekly = [weekday] * 5 + [DailySchedule(daySchedule=[]), DailySchedule(daySchedule=[])]
+        exceptions = []
+        for when, prio, program in SCHEDULE_EXCEPTIONS.get(inst, []):
+            y, m, d = when.split("-")
+            date = Date((255 if y == "*" else int(y) - 1900, int(m), int(d), 255))
+            exceptions.append(SpecialEvent(
+                period=SpecialEventPeriod(calendarEntry=CalendarEntry(date=date)),
+                listOfTimeValues=[TimeValue(time=Time(f"{tm}:00"), value=wire(v)) for tm, v in program],
+                eventPriority=prio))
         obj = ScheduleObject(
             objectIdentifier=("schedule", inst), objectName=name, description=desc,
             presentValue=wire(off), scheduleDefault=wire(off),
             effectivePeriod=DateRange(startDate=Date((255, 255, 255, 255)), endDate=Date((255, 255, 255, 255))),
-            weeklySchedule=weekly, listOfObjectPropertyReferences=[], priorityForWriting=16,
+            weeklySchedule=weekly, exceptionSchedule=exceptions, listOfObjectPropertyReferences=[], priorityForWriting=16,
             statusFlags=[0, 0, 0, 0], reliability="noFaultDetected", outOfService=False,
         )
         app.add_object(obj)
@@ -326,6 +339,13 @@ async def main() -> None:
     bacnet = BAC0.start(ip=args.ip, port=args.port, deviceId=args.instance,
                         localObjName="SimVAV" if args.generic else "SimJACE", ping=False)
     app = bacnet.this_application.app
+    dev = app.device_object
+    if args.generic:
+        dev.vendorName, dev.modelName = "Simulated Controls", "SimVAV-100"
+        dev.applicationSoftwareVersion = dev.firmwareRevision = "2.3.1"
+    else:
+        dev.vendorName, dev.modelName = "Tridium (simulated)", "SimJACE"
+        dev.applicationSoftwareVersion = dev.firmwareRevision = "4.14.0.162"
     if args.generic:
         points = GENERIC_POINTS
     else:
@@ -383,6 +403,8 @@ async def main() -> None:
                 comp = by_name["RTU2_Comp_Sts"]
                 comp.presentValue = "inactive" if str(comp.presentValue) == "active" else "active"
                 # the exhaust fan proves about 2 s after its command changes
+                kw, kwh = by_name["Main_kW"], by_name["Main_kWh"]
+                kwh.presentValue = round(float(kwh.presentValue) + float(kw.presentValue) * 2.0 / 3600.0, 3)
                 cmd, sts = by_name["EF1_Cmd"], by_name["EF1_Sts"]
                 if str(cmd.presentValue) != str(sts.presentValue):
                     ef_changed.append(time.time())

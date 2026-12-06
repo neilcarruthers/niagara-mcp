@@ -112,13 +112,15 @@ def _alarm_section(conn, start: float, end: float, tz) -> list[str]:
     active = conn.execute(
         "SELECT a.*, p.name, p.equip_id FROM alarms a JOIN points p ON p.id=a.point_id "
         "WHERE a.end_ts IS NULL ORDER BY a.start_ts").fetchall()
+    # alarms overlapping the period; a flapping alarm counts once per return
     started = conn.execute(
-        "SELECT COUNT(*) AS n FROM alarms WHERE start_ts BETWEEN ? AND ?", (start, end)).fetchone()["n"]
+        "SELECT COALESCE(SUM(1 + flaps), 0) AS n FROM alarms WHERE start_ts <= ? AND (end_ts IS NULL OR end_ts >= ?)",
+        (end, start)).fetchone()["n"]
     noisy = conn.execute(
-        "SELECT p.name, COUNT(*) AS n, SUM(COALESCE(a.end_ts, ?) - a.start_ts) AS secs FROM alarms a "
-        "JOIN points p ON p.id=a.point_id WHERE a.start_ts BETWEEN ? AND ? "
-        "GROUP BY a.point_id ORDER BY n DESC, secs DESC LIMIT 5", (end, start, end)).fetchall()
-    lines.append(f"{len(active)} active now; {started} alarm or fault spells started in the period.")
+        "SELECT p.name, SUM(1 + a.flaps) AS n, SUM(MIN(COALESCE(a.end_ts, ?), ?) - MAX(a.start_ts, ?)) AS secs "
+        "FROM alarms a JOIN points p ON p.id=a.point_id WHERE a.start_ts <= ? AND (a.end_ts IS NULL OR a.end_ts >= ?) "
+        "GROUP BY a.point_id ORDER BY n DESC, secs DESC LIMIT 5", (end, end, start, end, start)).fetchall()
+    lines.append(f"{len(active)} active now; {started} alarm or fault occurrences in the period (flaps included).")
     lines.append("")
     if active:
         lines += _table(["Point", "Equipment", "Kind", "Event state", "Since", "For"],
@@ -146,6 +148,15 @@ def _fault_section(conn, cfg: Config, start: float, end: float) -> list[str]:
     return lines + [fdd.summarize(result).strip(), ""]
 
 
+def _energy_section(conn, cfg: Config, start: float, end: float, tz) -> list[str]:
+    import energy
+
+    if not energy.find_meters(conn):
+        return []
+    result = energy.summary(conn, dict(cfg["energy"]), start, end, tz or cfg["site"]["tz"])
+    return ["## Energy", "", energy.summarize(result).strip(), ""]
+
+
 def _override_section(conn, start: float, end: float, tz) -> list[str]:
     lines = ["## Overrides and schedule changes", ""]
     active = conn.execute(
@@ -160,7 +171,8 @@ def _override_section(conn, start: float, end: float, tz) -> list[str]:
     else:
         lines += ["No overrides in place.", ""]
     events = conn.execute(
-        "SELECT * FROM audit WHERE ts BETWEEN ? AND ? AND event IN ('override','release','schedule_change') "
+        "SELECT * FROM audit WHERE ts BETWEEN ? AND ? AND event IN ('override','release','schedule_change',"
+        "'exception_change','cx_test') "
         "ORDER BY ts", (start, end)).fetchall()
     if events:
         lines.append(f"{len(events)} change(s) made through this tool in the period:")
@@ -222,6 +234,7 @@ def build(conn: sqlite3.Connection, cfg: Config, days: float = 7.0, end: float |
         lambda: _health_section(conn, cfg, start, end),
         lambda: _alarm_section(conn, start, end, tz),
         lambda: _fault_section(conn, cfg, start, end),
+        lambda: _energy_section(conn, cfg, start, end, tz),
         lambda: _override_section(conn, start, end, tz),
         lambda: _tagging_section(conn),
         lambda: _cx_section(conn, tz),
