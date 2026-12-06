@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.0 (2026-12)
+
+Easier install. Tested against the simulator only.
+
+- **Setup wizard** (`niagara_setup.py init`, run by `setup.bat` / `setup.sh` the first time):
+  - searches the network for BACnet devices and points out the ones that look like a JACE, or asks one address directly;
+  - writes `config.yaml` from the example with its comments kept: station address and instance, this computer's address, a local device instance no device on the network uses, site name, id and time zone, metric or US units and the currency;
+  - never replaces an existing config without asking, and keeps a backup when it does.
+- **Client registration** (`niagara_setup.py register`):
+  - adds the server to Claude Desktop's config (including the Microsoft Store location), keeping every other server and setting, with a backup; a second run changes nothing and broken JSON is left alone;
+  - `--client codex` adds it for ChatGPT desktop, Codex CLI and the Codex IDE extension, with approval required for anything that is not read-only;
+  - `--client print` prints the snippet for Claude Code, VS Code, Cursor, Gemini CLI and other MCP clients.
+- **`doctor`** (`doctor.bat`): one pass over Python, packages, config, time zone, poller heartbeat, UDP port, route, station identity, exported points, allowlist and health points, and client registration, with the fix for each problem. It uses its own UDP port, so it runs while the poller is up.
+- `BacnetClient.discover()` for Who-Is searches.
+
 ## 1.3.0 (2026-12)
 
 - **Energy for every utility.** `energy_summary` and the building report now cover:
