@@ -68,6 +68,15 @@ writes:
 alarms:
   enabled: true
   retention_days: 365
+  flap_window_s: 120                  # an alarm back within this many seconds counts as the same alarm
+
+# Energy summaries (energy_summary, building_report). Occupied hours are site local time.
+energy:
+  occupied_days: [0, 1, 2, 3, 4]      # Monday = 0
+  occupied_start: "07:00"
+  occupied_end: "18:00"
+  rate_per_kwh: null                  # e.g. 0.11 to show an estimated cost
+  currency: CAD
 
 # BACnet Schedule objects in the export table are read at each discovery.
 schedules:

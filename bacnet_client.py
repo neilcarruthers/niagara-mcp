@@ -266,16 +266,86 @@ def _atomic_wire(entry: dict) -> Any:
 def _time_text(t: Any) -> str:
     """bacpypes3 Time -> 'HH:MM' or 'HH:MM:SS'."""
     try:
-        h, m, s, _hs = (int(x) for x in tuple(t))
+        h, m, s, hs = (int(x) for x in tuple(t))
     except (TypeError, ValueError):
         text = str(t)
         h, m, s = (int(x) for x in text.split(".")[0].split(":"))
-    return f"{h:02d}:{m:02d}" + (f":{s:02d}" if s else "")
+        hs = int(text.split(".")[1]) if "." in text else 0
+    out = f"{h:02d}:{m:02d}"
+    if s or hs:
+        out += f":{s:02d}"
+    if hs:
+        out += f".{hs:02d}"
+    return out
 
 
 def _time_wire(text: str) -> str:
-    parts = [int(p) for p in str(text).split(":")] + [0, 0]
-    return f"{parts[0]:02d}:{parts[1]:02d}:{parts[2]:02d}"
+    hms, _, hs = str(text).partition(".")
+    parts = [int(p) for p in hms.split(":")] + [0, 0]
+    return f"{parts[0]:02d}:{parts[1]:02d}:{parts[2]:02d}" + (f".{int(hs):02d}" if hs else "")
+
+
+def _date_text(d: Any) -> str:
+    """bacpypes3 Date (year-1900, month, day, weekday; 255 = any) -> 'YYYY-MM-DD' with * wildcards."""
+    y, m, day, dow = (int(x) for x in tuple(d))
+    ys = "*" if y == 255 else f"{y + 1900:04d}"
+    ms = "*" if m == 255 else ("odd" if m == 13 else "even" if m == 14 else f"{m:02d}")
+    ds = "*" if day == 255 else ("last" if day == 32 else f"{day:02d}")
+    text = f"{ys}-{ms}-{ds}"
+    if dow != 255:  # a day-of-week restriction (1 = Monday) is part of the date: keep it visible and compared
+        names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        text += f" ({names[dow - 1] if 1 <= dow <= 7 else f'dow {dow}'})"
+    return text
+
+
+def _date_wire(text: str):
+    from bacpypes3.primitivedata import Date
+
+    y, m, d = text.split("-")
+    if y != "*" and not 1990 <= int(y) <= 2150:
+        raise BacnetError("refused", f"Year {y} cannot be written as a BACnet date.")
+    if not (1 <= int(m) <= 12 and 1 <= int(d) <= 31):
+        raise BacnetError("refused", f"{text} is not a writable date.")
+    return Date((255 if y == "*" else int(y) - 1900, int(m), int(d), 255))
+
+
+def _special_event_json(ev: Any) -> dict:
+    """One exception-schedule entry (SpecialEvent) -> plain form (see schedules.py)."""
+    out: dict[str, Any] = {"priority": int(ev.eventPriority)}
+    period = ev.period
+    ce = getattr(period, "calendarEntry", None)
+    ref = getattr(period, "calendarReference", None)
+    if ce is not None:
+        if getattr(ce, "date", None) is not None:
+            out.update(kind="date", date=_date_text(ce.date))
+        elif getattr(ce, "dateRange", None) is not None:
+            out.update(kind="date_range", start=_date_text(ce.dateRange.startDate), end=_date_text(ce.dateRange.endDate))
+        else:
+            wnd = getattr(ce, "weeknday", None)
+            out.update(kind="weekday_pattern", pattern=str(tuple(wnd)) if wnd is not None else "?")
+    elif ref is not None:
+        out.update(kind="calendar", calendar=f"{ref[0]}:{int(ref[1])}")
+    else:
+        out.update(kind="unknown")
+    out["periods"] = [{"time": _time_text(tv.time), **_atomic_json(tv.value)} for tv in (ev.listOfTimeValues or [])]
+    return out
+
+
+def _special_event_wire(entry: dict):
+    from bacpypes3.basetypes import CalendarEntry, DateRange, SpecialEvent, SpecialEventPeriod, TimeValue
+    from bacpypes3.primitivedata import Time
+
+    if entry.get("kind") == "date":
+        ce = CalendarEntry(date=_date_wire(entry["date"]))
+    elif entry.get("kind") == "date_range":
+        ce = CalendarEntry(dateRange=DateRange(startDate=_date_wire(entry["start"]), endDate=_date_wire(entry["end"])))
+    else:
+        raise BacnetError("unsupported", "Only date and date-range exceptions can be written.")
+    return SpecialEvent(
+        period=SpecialEventPeriod(calendarEntry=ce),
+        listOfTimeValues=[TimeValue(time=Time(_time_wire(e["time"])), value=_atomic_wire(e)) for e in entry["periods"]],
+        eventPriority=int(entry["priority"]),
+    )
 
 
 def _stamp(dt: Any) -> tuple | None:
@@ -480,6 +550,24 @@ class BacnetClient:
             )
         self.device_instance = found
         return found
+
+    async def read_device_info(self) -> dict:
+        """Vendor, model, firmware and software version from the device object (best effort)."""
+        if self.device_instance is None:
+            await self.identify()
+        oid = self._oid("device", self.device_instance)
+        out: dict[str, Any] = {"device_instance": self.device_instance}
+        for prop, key in (("object-name", "name"), ("vendor-name", "vendor"), ("model-name", "model"),
+                          ("firmware-revision", "firmware"), ("application-software-version", "software"),
+                          ("protocol-revision", "bacnet_protocol_revision"), ("location", "location")):
+            try:
+                raw = await self._call(self._app.read_property(self._addr, oid, prop), f"read {prop}")
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    raise
+                continue
+            out[key] = int(raw) if key == "bacnet_protocol_revision" else str(raw)
+        return out
 
     async def object_list_all(self) -> list[tuple[str, int]]:
         """Every object in the JACE export table as (type, instance)."""
@@ -702,7 +790,13 @@ class BacnetClient:
             elif key in ("present_value", "schedule_default"):
                 out[key] = _atomic_json(raw)
             elif key == "exceptions":
-                out[key] = len(list(raw or []))
+                raw_list = list(raw or [])
+                out[key] = len(raw_list)
+                try:
+                    out["exception_list"] = [_special_event_json(ev) for ev in raw_list]
+                except Exception as exc:  # noqa: BLE001 - an odd entry must not hide the rest of the schedule
+                    out["exception_list"] = None
+                    out["exception_error"] = f"{exc.__class__.__name__}: {exc}"
             else:
                 refs = []
                 for r in list(raw or []):
@@ -737,6 +831,51 @@ class BacnetClient:
                                                for e in entries])
         result = await self._call(
             self._app.write_property(self._addr, oid, "weekly-schedule", ArrayOf(DailySchedule)(days)), what)
+        if result is not None:
+            raise _classify(Exception(str(result)), what)
+
+    async def _read_exceptions_raw(self, instance: int) -> list:
+        oid = self._oid("schedule", instance)
+        what = f"read the exception schedule of schedule:{instance}"
+        try:
+            return list(await self._read_prop(oid, "exception-schedule", what) or [])
+        except BacnetError as exc:
+            if exc.kind in ("timeout", "unknown_property", "unknown_object"):
+                raise
+            count = int(await self._read_prop(oid, "exception-schedule", what, 0))
+            return [await self._read_prop(oid, "exception-schedule", what, i) for i in range(1, count + 1)]
+
+    async def read_exceptions(self, instance: int) -> list[dict]:
+        return [_special_event_json(ev) for ev in await self._read_exceptions_raw(instance)]
+
+    async def edit_exceptions(self, instance: int, action: str, index: int | None, entry: dict | None,
+                              base: list[dict]) -> None:
+        """Add one exception at the end, or remove the one at index. The rest go back exactly as read.
+
+        The list is read once; that same read is compared with base (what the preview showed) and
+        is the list that gets changed, so an edit made in between can never shift the index.
+        """
+        from bacpypes3.basetypes import SpecialEvent
+        from bacpypes3.constructeddata import ArrayOf
+
+        import schedules as sched
+
+        raw = await self._read_exceptions_raw(instance)
+        if not sched.same_exceptions([_special_event_json(ev) for ev in raw], base):
+            raise BacnetError("refused", "The station's exceptions changed after the preview. Nothing was written; "
+                              "propose the change again.")
+        if action == "add":
+            raw.append(_special_event_wire(entry or {}))
+        elif action == "remove":
+            if index is None or not 0 <= int(index) < len(raw):
+                raise BacnetError("refused", f"There is no exception number {index}.")
+            raw.pop(int(index))
+        else:
+            raise BacnetError("refused", f"Unknown exception action {action!r}.")
+        what = f"write the exception schedule of schedule:{instance}"
+        result = await self._call(
+            self._app.write_property(self._addr, self._oid("schedule", instance), "exception-schedule",
+                                     ArrayOf(SpecialEvent)(raw)), what)
         if result is not None:
             raise _classify(Exception(str(result)), what)
 

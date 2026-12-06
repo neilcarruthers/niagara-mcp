@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2.0 (2026-12)
+
+Tested against simulated controllers only.
+
+- **Station identity:**
+  - Vendor, model, firmware and software version are read at each discovery.
+  - For a JACE, the Niagara version is reported with what it means (4.15 LTS, older 4.x, or Niagara 5).
+  - Shown in `get_station_health` and `list_stations`.
+- **Holiday and special-event exceptions:**
+  - `get_schedule` lists them.
+  - `propose_schedule_exception` and `confirm_schedule_exception` add a date or date range, or remove an exception by number.
+  - Same rules as weekly edits: allowlist, value limits, two steps, compare-before-write, read-back. Untouched exceptions are written back exactly as read.
+- **Energy:** `energy_summary` gives kWh per day, peak kW, baseload, after-hours use and an optional cost. Sources are kWh counters, kW points and the station's meter histories. The building report gains an energy section.
+- **Alarms:** an alarm that clears and comes back within `alarms.flap_window_s` (120 s) is one alarm with a flap count. A chain is capped at 20 flaps or an hour. The report counts flaps.
+- **Config checks:**
+  - A port clash is now caught when one station uses `local_ip: auto` (or 0.0.0.0) and another an explicit address.
+  - Database and audit-log paths are compared after resolving them.
+- **Fixes from an independent safety review:**
+  - Exception edits compare and change the same single read, so a removal can never shift to a different entry.
+  - Dates outside what BACnet can carry are refused.
+  - The poller writes the entry it re-validated.
+  - Day-of-week patterns are shown and compared.
+  - Value types and hundredths of a second are part of every schedule comparison.
+  - The device-information read can never stop polling.
+- **Upgrading:** database schema version 3. New columns and tables are added automatically.
+
 ## 1.1.0 (2026-12)
 
 New features. All tested against simulated controllers only; try each on a bench JACE before relying on it.

@@ -134,6 +134,18 @@ DEFAULTS: dict[str, Any] = {
     "alarms": {
         "enabled": True,
         "retention_days": 365,
+        # an alarm that clears and comes back within this many seconds is counted as a flap of the
+        # same alarm, not a new one
+        "flap_window_s": 120,
+    },
+    # Energy summaries (energy_summary, building_report). Occupied hours are site local time.
+    "energy": {
+        "occupied_days": [0, 1, 2, 3, 4],  # Monday = 0
+        "occupied_start": "07:00",
+        "occupied_end": "18:00",
+        "rate_per_kwh": None,  # e.g. 0.11 for an estimated cost
+        "currency": "CAD",
+        "baseload_percentile": 10,
     },
     # BACnet Schedule objects in the export table.
     "schedules": {
@@ -353,7 +365,7 @@ def load_stations(path: str | os.PathLike | None = None) -> dict[str, Config]:
     for attr, label in (("db_path", "paths.db"), ("audit_log_path", "paths.audit_log")):
         seen: dict[Path, str] = {}
         for name, cfg in out.items():
-            v = getattr(cfg, attr)
+            v = getattr(cfg, attr).resolve()
             if v in seen:
                 raise ConfigError(f"Stations {seen[v]} and {name} share {label}; each station needs its own")
             seen[v] = name
@@ -363,15 +375,18 @@ def load_stations(path: str | os.PathLike | None = None) -> dict[str, Config]:
         if key in devices:
             raise ConfigError(f"Stations {devices[key]} and {name} point at the same controller ({key[0]}).")
         devices[key] = name
-    ports: dict[tuple, str] = {}
+    used: list[tuple[str, int, str]] = []
     for name, cfg in out.items():
-        key = (str(cfg["bacnet"].get("local_ip")), int(cfg["bacnet"]["local_port"]))
-        if key in ports:
-            raise ConfigError(
-                f"Stations {ports[key]} and {name} both use local UDP port {key[1]}. Each station's poller "
-                "needs its own bacnet.local_port."
-            )
-        ports[key] = name
+        ip = str(cfg["bacnet"].get("local_ip") or "auto").split("/")[0].strip().lower()
+        port = int(cfg["bacnet"]["local_port"])
+        for other_ip, other_port, other in used:
+            # "auto" may pick the same interface as an explicit address, so it clashes with anything on that port
+            if port == other_port and (ip == other_ip or {"auto", "0.0.0.0"} & {ip, other_ip}):
+                raise ConfigError(
+                    f"Stations {other} and {name} both use local UDP port {port}. Each station's poller "
+                    "needs its own bacnet.local_port."
+                )
+        used.append((ip, port, name))
     return out
 
 

@@ -249,6 +249,45 @@ def _poller_health(conn: sqlite3.Connection) -> dict:
     }
 
 
+def _niagara_version(info: dict) -> dict | None:
+    """'4.14.0.162' from the device's software/firmware strings, with what it means for support."""
+    for key in ("firmware", "software"):
+        m = re.search(r"\b([345])\.(\d{1,2})(?:\.(\d{1,3}))?(?:\.(\d{1,5}))?\b", str(info.get(key) or ""))
+        if m:
+            major, minor = int(m.group(1)), int(m.group(2))
+            break
+    else:
+        return None
+    out: dict[str, Any] = {"version": m.group(0), "major": major, "minor": minor}
+    if major >= 5:
+        out["note"] = ("Niagara 5. This tool talks plain BACnet, so it should work, but it has not been tested "
+                       "against an N5 station yet. Report anything odd.")
+    elif major == 4 and minor >= 15:
+        out["note"] = "Niagara 4.15, the last Niagara 4 release (Tridium's long-term support release)."
+    elif major == 4:
+        out["note"] = (f"Niagara 4.{minor}. 4.15 is the last Niagara 4 release and Tridium's long-term support "
+                       "release; plan the upgrade path to 4.15 or Niagara 5 with the station's SMA status.")
+    else:
+        out["note"] = "An older Niagara release (AX or earlier); BACnet reads should still work."
+    return out
+
+
+def _device_info(conn: sqlite3.Connection) -> dict | None:
+    row = conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
+    if row is None:
+        return None
+    info = db.jl(row["value"])
+    out = {k: info.get(k) for k in ("name", "vendor", "model", "software", "firmware", "bacnet_protocol_revision",
+                                    "device_instance") if info.get(k) is not None}
+    out["read_at"] = _iso(info.get("read_ts"))
+    vendor = str(info.get("vendor") or "").lower()
+    if CFG.is_niagara or "tridium" in vendor or "niagara" in vendor:
+        nv = _niagara_version(info)
+        if nv:
+            out["niagara"] = nv
+    return out
+
+
 def _require_poller(conn: sqlite3.Connection) -> None:
     if not _poller_health(conn)["running"]:
         raise ToolError(
@@ -454,6 +493,9 @@ def get_station_health() -> dict:
     """
     with closing(_conn()) as conn:
         out: dict[str, Any] = {"station": CFG.station, "kind": CFG.kind}
+        device = _device_info(conn)
+        if device:
+            out["device"] = device
         if not CFG.is_niagara:
             out["note"] = ("This station is a plain BACnet controller, not a JACE, so it has no CPU or heap points. "
                            "Communication state is below.")
@@ -1420,6 +1462,7 @@ def list_stations() -> dict:
         try:
             with closing(_conn()) as conn:
                 health = _poller_health(conn)
+                device = _device_info(conn) or {}
                 counts = conn.execute(
                     "SELECT (SELECT COUNT(*) FROM points WHERE present=1) AS points, "
                     "(SELECT COUNT(*) FROM alarms WHERE end_ts IS NULL) AS active_alarms, "
@@ -1429,6 +1472,7 @@ def list_stations() -> dict:
                 "station": name, "default": name == DEFAULT_STATION, "kind": cfg.kind,
                 "site": cfg["site"]["name"], "time_zone": cfg["site"]["tz"],
                 "address": cfg["bacnet"]["jace_address"], "device_instance": health.get("device_instance"),
+                "software": (device.get("niagara") or {}).get("version") or device.get("software"),
                 "poller_running": health["running"], "online": health["jace_online"],
                 "last_poll": health["last_poll"], **dict(counts),
             })
@@ -1503,6 +1547,10 @@ def list_alarms(active_only: bool = True, since: str = "-24h", point: str = "", 
                 r["cur_value"] if active else r["end_value"],
             "units": unit or None,
         })
+        if r["flaps"]:
+            items[-1]["flaps"] = r["flaps"]
+            items[-1]["flap_note"] = (f"Cleared and came back {r['flaps']} time(s) within "
+                                      f"{int(CFG['alarms'].get('flap_window_s', 120))} s; counted as one alarm.")
     out: dict[str, Any] = {"active_only": active_only, "count": len(items), "alarms": items}
     if not active_only:
         out["since"] = _iso(start)
@@ -1545,10 +1593,16 @@ def _schedule_public(row: sqlite3.Row, detail: bool) -> dict:
     }
     if row["error"]:
         out["error"] = row["error"]
+    exc_list = db.jl(row["exception_list"], None) if row["exception_list"] else None
     if row["exceptions"]:
         out["exception_entries"] = row["exceptions"]
-        out["exception_note"] = ("Holiday / special-event exceptions exist and outrank the weekly schedule on their "
-                                 "dates. They are not shown or edited here; check them in Workbench.")
+        out["exception_note"] = ("Holiday / special-event exceptions outrank the weekly program on their dates "
+                                 "(lower priority number wins when they overlap).")
+    if detail and exc_list:
+        out["exceptions"] = [{"index": i, "when": sched.describe_when(e), "priority": e.get("priority"),
+                              "program": sched.describe_day(e.get("periods") or []),
+                              "editable_here": e.get("kind") in ("date", "date_range")}
+                             for i, e in enumerate(exc_list)]
     if detail:
         out["weekly"] = sched.pretty_week(weekly)
         out["weekly_raw"] = weekly
@@ -1644,6 +1698,109 @@ async def propose_schedule_change(schedule: str, day: str, periods: list[dict], 
     return {"status": "PREVIEW ONLY - nothing has been written", "preview": preview, "warnings": warnings,
             "token": token, "token_expires_in_s": ttl,
             "next": "Show this preview to the user. If they agree, call confirm_schedule_change with the token."}
+
+
+@_tool(LOCAL_WRITE)
+async def propose_schedule_exception(schedule: str, action: str, reason: str, date: str = "", end_date: str = "",
+                                     periods: list[dict] | None = None, priority: int = 10,
+                                     index: int | None = None) -> dict:
+    """Step 1 of 2: preview adding or removing a holiday / special-event exception. Nothing is written.
+
+    action='add': date ('2026-12-25', or '*-12-25' for every year), optional end_date for a range,
+    periods = that day's program as [{"time": "00:00", "value": "off"}] (same rules as
+    propose_schedule_change), priority 1 (highest) to 16 (lowest, default 10). Example: building closed
+    for the holidays = add date 2026-12-24, end_date 2027-01-02, periods [{"time": "00:00", "value": "off"}].
+    action='remove': index = the exception's number from get_schedule. Only date and date-range
+    exceptions can be added; any kind can be removed. The schedule must be under writes.schedules.
+    Show the preview; only after the user agrees, call confirm_schedule_exception with the token.
+    """
+    if not CFG["writes"].get("enabled", True):
+        raise ToolError("Writes are turned off for this station (writes.enabled in config.yaml).")
+    if not (reason or "").strip():
+        raise ToolError("A reason is required; it goes in the audit log.")
+    act = (action or "").strip().lower()
+    if act not in ("add", "remove"):
+        raise ToolError("action must be 'add' or 'remove'.")
+    with closing(_conn()) as conn:
+        row = _schedule_row(conn, schedule)
+        if row["name"] not in CFG.schedule_allowlist:
+            _audit(conn, "exception_refused", obj=row["name"], reason=reason, result="not in writes.schedules")
+            raise ToolError(f"Refused: {row['name']} is not listed under writes.schedules in config.yaml, so Claude "
+                            "may not change it.")
+    data = await _command("read_schedule", payload={"schedule_id": row["id"]})
+    base = data.get("exception_list")
+    if base is None:
+        why = data.get("exception_error") or "not supported by this station"
+        raise ToolError(f"The exception schedule of {row['name']} could not be read ({why}), so it cannot be edited here.")
+    entry = CFG.schedule_allowlist.get(row["name"]) or {}
+    try:
+        if act == "add":
+            if len(base) >= sched.MAX_EXCEPTIONS:
+                raise sched.ScheduleError(f"{row['name']} already has {len(base)} exceptions.")
+            new = sched.build_exception(date, end_date, periods or [],
+                                        priority, sched.value_type(data["weekly"], data.get("schedule_default")), entry,
+                                        int(CFG["writes"].get("max_periods_per_day", 6)))
+            idx = None
+            last_day = new.get("end") or new.get("date")
+            today = datetime.now(_tz()).date().isoformat()
+            if not last_day.startswith("*") and last_day < today:
+                raise sched.ScheduleError(f"{last_day} is in the past.")
+            if any(sched.same_exception(new, e) for e in base):
+                raise sched.ScheduleError("That exact exception is already on the schedule.")
+        else:
+            if index is None or not 0 <= int(index) < len(base):
+                raise sched.ScheduleError(f"There is no exception number {index}; get_schedule lists them from 0.")
+            idx = int(index)
+            new = base[idx]
+    except sched.ScheduleError as exc:
+        raise ToolError(f"Refused: {exc}") from None
+    token = secrets.token_urlsafe(9)
+    ttl = int(CFG["writes"]["token_ttl_s"])
+    preview = {"schedule": row["name"], "action": act, "exception": sched.describe_exception(new),
+               "exceptions_now": [sched.describe_exception(e) for e in base], "reason": reason.strip()}
+    with closing(_conn()) as conn:
+        conn.execute("DELETE FROM pending_exception_changes WHERE expires_ts < ?", (db.now(),))
+        conn.execute(
+            "INSERT INTO pending_exception_changes(token, schedule_id, action, idx, entry, base_exceptions, reason, "
+            "created_ts, expires_ts, preview) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (token, row["id"], act, idx, db.jd(new), db.jd(base), reason.strip(), db.now(), db.now() + ttl,
+             db.jd(preview)))
+        _audit(conn, "exception_proposed", obj=row["name"], new_value=preview["exception"], reason=reason.strip(),
+               result="awaiting confirmation", detail={"action": act})
+    return {"status": "PREVIEW ONLY - nothing has been written", "preview": preview, "token": token,
+            "token_expires_in_s": ttl,
+            "next": "Show this preview to the user. If they agree, call confirm_schedule_exception with the token."}
+
+
+@_tool(EQUIPMENT_WRITE)
+async def confirm_schedule_exception(token: str) -> dict:
+    """Step 2 of 2: write a previewed exception change to the station, then read the schedule back.
+
+    Call only after the user has seen the propose_schedule_exception preview and agreed. Refused if
+    the station's exceptions changed since the preview. Tokens work once and expire after 2 minutes.
+    """
+    with closing(_conn()) as conn:
+        row = conn.execute("SELECT * FROM pending_exception_changes WHERE token=?", (token.strip(),)).fetchone()
+        if row is None:
+            raise ToolError("Unknown token. Call propose_schedule_exception again to get a fresh preview.")
+        if row["used_ts"] is not None:
+            raise ToolError("That token was already used. Call propose_schedule_exception again for a new one.")
+        if row["expires_ts"] < db.now():
+            raise ToolError("That token has expired. Call propose_schedule_exception again.")
+        srow = conn.execute("SELECT * FROM schedules WHERE id=?", (row["schedule_id"],)).fetchone()
+        if srow is None or srow["name"] not in CFG.schedule_allowlist:
+            raise ToolError("Refused: that schedule is no longer listed under writes.schedules in config.yaml.")
+        _require_poller(conn)
+        if conn.execute("UPDATE pending_exception_changes SET used_ts=? WHERE token=? AND used_ts IS NULL",
+                        (db.now(), row["token"])).rowcount != 1:
+            raise ToolError("That token was already used.")
+    result = await _command("exception_write", reason=row["reason"], payload={
+        "schedule_id": row["schedule_id"], "action": row["action"], "index": row["idx"],
+        "entry": db.jl(row["entry"]), "base_exceptions": db.jl(row["base_exceptions"], [])})
+    return {"status": "WRITTEN and read back", "schedule": result["schedule"], "action": result["action"],
+            "exception": sched.describe_exception(result["exception"]),
+            "exceptions_now": [sched.describe_exception(e) for e in result.get("exceptions_now") or []],
+            "reason": row["reason"]}
 
 
 @_tool(EQUIPMENT_WRITE)
@@ -1975,6 +2132,31 @@ def cx_report(plan_id: int, save: bool = True) -> dict:
         path = folder / f"cx_{int(plan_id)}_{datetime.now(_tz()):%Y-%m-%d_%H%M}.md"
         path.write_text(md, encoding="utf-8")
     return {"plan_id": int(plan_id), "saved_to": str(path) if path else None, "markdown": md}
+
+
+# ================================================================= energy
+@_tool(READ)
+def energy_summary(since: str = "-7d", end: str = "now", meter: str = "") -> dict:
+    """Electricity use from the station's meters: kWh per day, peak kW and when, baseload, and how much
+    was used outside occupied hours (and the cost, if energy.rate_per_kwh is set in config.yaml).
+
+    Uses kWh counters, kW demand points and the station's own meter histories. Occupied hours are
+    under energy in config.yaml (default Mon-Fri 07:00-18:00, site time). meter: a meter name or
+    equip id to look at one. With both a kW and a kWh point for the same meter, totals use the kWh.
+    """
+    import energy
+
+    start_ts = _parse_time(since, db.now() - 7 * 86400)
+    end_ts = _parse_time(end, db.now())
+    if end_ts <= start_ts:
+        raise ToolError("end must be after since.")
+    with closing(_conn()) as conn:
+        result = energy.summary(conn, dict(CFG["energy"]), start_ts, end_ts, _tz() or CFG["site"]["tz"],
+                                meter=meter or None)
+    if not result.get("meters"):
+        result["note"] = ("No electricity meters were found: no exported points in kW or kWh, and no station "
+                          "history named like a kWh meter. Export the meter's points, or tag them elec + energy/power.")
+    return result
 
 
 # ================================================================ reports
