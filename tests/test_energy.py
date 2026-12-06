@@ -267,5 +267,178 @@ long = energy.summary(conn, {}, T0 - 20 * 86400, T1, TZ, meter="Main_kWh")
 check("| Day |" not in energy.summarize(long), "no per-day table over 14 days")
 check("window is empty" in energy.summarize(empty), "an empty window still summarizes")
 
+# =================================================================== other utilities
+# A second database, so the electricity checks above stay exactly as they were.
+conn2 = db.connect(Path(tempfile.mkdtemp(prefix="niagara_utility_")) / "t.db")
+db.init(conn2, None)
+_uid = [0]
+
+
+def upoint(name, equip, tags, units="", otype="analog-input") -> int:
+    _uid[0] += 1
+    conn2.execute(
+        "INSERT INTO points(id, object_type, instance, name, units, equip_id, tags, tag_status, present) VALUES (?,?,?,?,?,?,?,?,1)",
+        (_uid[0], otype, _uid[0], name, units, equip, db.jd({**{t: True for t in tags}, "point": True}), "auto"),
+    )
+    return _uid[0]
+
+
+def counter_rows(pid, occ, after, start=100_000.0, reset_at=None, step=Q):
+    """A counter read every step from T0 - step to T1 + step, rising at occ / after units per hour."""
+    rows, v, t = [], start, T0 - step
+    while t <= T1 + step:
+        if t > T0 - step:
+            v += load_kw(t - step, occ, after) * step / H
+        if t == reset_at:
+            v = load_kw(t - step, occ, after) * step / H
+        rows.append((pid, t, v))
+        t += step
+    conn2.executemany("INSERT INTO readings(point_id, ts, value) VALUES (?,?,?)", rows)
+
+
+def rate_rows(pid, occ, after):
+    conn2.executemany("INSERT INTO readings(point_id, ts, value) VALUES (?,?,?)",
+                      [(pid, T0 + k * Q, load_kw(T0 + k * Q, occ, after)) for k in range(int((T1 - T0) / Q))])
+
+
+# chilled water BTU meter: ton-hour counter and tons rate on one equip; 100 tons occupied, 20 after hours
+chw_th = upoint("CHW_TonHrs", "BTU-1", ["sensor"], "ton-hours")
+counter_rows(chw_th, 100, 20)
+chw_t = upoint("CHW_Tons", "BTU-1", ["sensor"], "tons-refrigeration")
+rate_rows(chw_t, 100, 20)
+# heating hot water kBTU counter, 500 MBH occupied / 200 after hours, reset at Sat 12:00
+hw = upoint("HW_kBTU", "BTU-2", ["sensor"], "kilo-btus")
+counter_rows(hw, 500, 200, reset_at=RESET_AT)
+# gas: an m³ counter (10 / 2 m³/h) and a therm history (1 therm/h)
+gas = upoint("Gas_Meter", "GM-1", ["sensor"], "cubic-meters")
+counter_rows(gas, 10, 2, start=5000.0)
+conn2.execute("INSERT INTO trendlogs(id, instance, name, point_id, present) VALUES (1, 1, 'Boiler_Gas_Therms', NULL, 1)")
+conn2.executemany("INSERT INTO station_history(log_id, ts, value) VALUES (?,?,?)",
+                  [(1, T0 - H + k * H, 300.0 + k) for k in range(75)])
+# domestic water in US gallons: 600 gal/h (10 gpm) occupied, 60 gal/h after hours
+dcw = upoint("DCW_Meter", "WM-1", ["sensor"], "us-gallons")
+counter_rows(dcw, 600, 60, start=1000.0)
+# steam flow, 1000 lb/h occupied / 200 lb/h after hours
+stm = upoint("Steam_Flow", "STM-1", ["sensor", "flow"], "pounds-mass-per-hour")
+rate_rows(stm, 1000, 200)
+# electricity, 10 kW constant
+el = upoint("Main_kWh", "PM-1", ["elec", "energy", "sensor"], "kilowatt-hours")
+counter_rows(el, 10, 10)
+# not meters: a supply temperature, a loop flow, a valve, an air flow, a gas meter with no units
+upoint("CHWS_T", "CH-1", ["sensor", "temp", "chilled", "water", "leaving"], "degrees-celsius")
+loop = upoint("CHW_Loop_Flow", "CHWP-1", ["sensor", "flow", "chilled", "water"], "us-gallons-per-minute")
+rate_rows(loop, 500, 500)
+upoint("HW_Vlv", "AHU-1", ["cmd", "hot", "water", "valve"], "percent", otype="analog-output")
+upoint("AHU1_SA_CFM", "AHU-1", ["sensor", "air", "flow", "discharge"], "cubic-feet-per-minute")
+upoint("Bldg_Gas_Meter", "GM-2", ["sensor"], "")
+
+print("Utilities: finding meters")
+um = {m["name"]: m for m in energy.find_meters(conn2)}
+check(set(um) == {"CHW_TonHrs", "CHW_Tons", "HW_kBTU", "Gas_Meter", "Boiler_Gas_Therms", "DCW_Meter", "Steam_Flow", "Main_kWh"},
+      "the utility meters are found and the temperature, loop flow, valve, air flow and unit-less gas are not", str(sorted(um)))
+check((um["CHW_TonHrs"]["commodity"], um["CHW_TonHrs"]["service"], um["CHW_TonHrs"]["measure"], um["CHW_TonHrs"]["scale"])
+      == ("thermal", "cooling", "counter", 12.0), "ton-hours are a cooling kBTU counter x 12", str(um["CHW_TonHrs"]))
+check(um["CHW_Tons"]["measure"] == "rate" and um["CHW_Tons"]["rate_unit"] == "kBTU/h" and um["CHW_Tons"]["scale"] == 12.0,
+      "tons are a kBTU/h rate x 12")
+check(um["HW_kBTU"]["service"] == "heating" and um["HW_kBTU"]["unit"] == "kBTU", "HW kBTU is heating")
+check(um["Gas_Meter"]["commodity"] == "gas" and um["Gas_Meter"]["kind"] == "volume" and um["Gas_Meter"]["unit"] == "m³", "gas m³ counter")
+check(um["Boiler_Gas_Therms"]["commodity"] == "gas" and um["Boiler_Gas_Therms"]["unit"] == "therms" and
+      um["Boiler_Gas_Therms"]["source"] == "history", "a therm history is gas, kept in therms")
+check(um["DCW_Meter"]["commodity"] == "water" and abs(um["DCW_Meter"]["scale"] - 0.00378541) < 1e-12, "US gallons to m³")
+check(um["Steam_Flow"]["commodity"] == "steam" and um["Steam_Flow"]["rate_unit"] == "kg/h" and um["Steam_Flow"]["scale"] == 0.453592,
+      "lb/h to kg/h")
+check(um["Main_kWh"]["commodity"] == "electricity" and um["Main_kWh"]["kind"] == "energy", "electricity keeps kind energy")
+cl = energy.classify
+c = cl("CHW_kWh", units="kilowatt-hours", tags={"chilled": True, "water": True, "energy": True, "sensor": True})
+check(c and c["commodity"] == "thermal" and c["service"] == "cooling" and c["scale"] == 3.41214, "a CHW kWh point is thermal", str(c))
+c = cl("CHWP1_kW", units="kilowatts", tags={"chilled": True, "water": True, "pump": True, "power": True})
+check(c and c["commodity"] == "electricity", "a chilled water pump's kW is electricity", str(c))
+c = cl("BTU_Meter_Energy", tags={"elec": True, "energy": True, "active": True, "sensor": True})
+check(c and c["commodity"] == "thermal" and c["assumed"] and c["unit"] == "kBTU", "a BTU meter tagged elec is thermal (kBTU assumed)", str(c))
+check(cl("HW_MBH")["measure"] == "rate" and cl("HW_MBH")["service"] == "heating", "MBH in a name is a heating rate")
+check(cl("Plant_GJ", history=True)["scale"] == 947.817, "GJ to kBTU")
+check(cl("Water_m3", history=True)["commodity"] == "water" and cl("Gas_m3", history=True)["commodity"] == "gas", "m3 names")
+check(cl("Steam_lbs", history=True)["kind"] == "mass" and cl("Gas_CFH", history=True)["measure"] == "rate", "lbs and CFH names")
+check(cl("DCW_Flow", units="liters-per-second")["scale"] == 3.6, "L/s to m³/h for domestic water")
+check(cl("Imp_Water_Total", units="imperial-gallons")["scale"] == 0.00454609, "imperial gallons to m³")
+check(cl("CW_Supply_Flow", units="cubic-feet-per-minute", tags={"air": True}) is None, "an air flow is not a gas meter")
+check(cl("CHW_Delta_T", units="delta-degrees-fahrenheit") is None and cl("CHWS_Temp", units="degrees-fahrenheit") is None,
+      "temperatures and delta-T are not meters")
+
+RATES = {"rate_per_kwh": 0.1, "rate_per_kbtu_cooling": 0.01, "rate_per_kbtu": 0.02, "rate_per_m3_gas": 0.30,
+         "rate_per_therm": 1.0, "rate_per_m3_water": 2.5, "rate_per_kg_steam": 0.05}
+u = energy.summary(conn2, RATES, T0, T1, TZ)
+U = {m["name"]: m for m in u["meters"]}
+by_c = u["totals"]["by_commodity"]
+
+print("Utilities: conversions and figures")
+th = U["CHW_TonHrs"]
+# ton-hours: Fri 11 x 100 + 13 x 20 = 1360, Sat and Sun 480 each -> 2320 ton-h = 27,840 kBTU
+check(th["total"] == 27840 and th["after_hours"] == 14640 and th["unit"] == "kBTU", "cooling counter total in kBTU", str(th["total"]))
+check([d["total"] for d in th["days"]] == [16320, 5760, 5760], "cooling per day", str([d["total"] for d in th["days"]]))
+check(th["peak_rate"] == 1200 and th["baseload_rate"] == 240, "peak 100 tons = 1200 kBTU/h, baseload 240", f"{th['peak_rate']} {th['baseload_rate']}")
+check(th["total_kwh_equiv"] == round(27840 / 3.41214, 3) and th["total_gj"] == round(27840 / 947.817, 3), "kWh-equivalent and GJ")
+check(th["total_kwh"] is None and th["cost"] == {"currency": "CAD", "rate_per_kbtu_cooling": 0.01, "total": 278.4, "after_hours": 146.4},
+      "cooling cost uses the cooling rate; no electricity figures", str(th["cost"]))
+check(U["CHW_Tons"]["total"] == 27840 and U["CHW_Tons"]["peak_rate"] == 1200, "the tons rate integrates to the same kBTU")
+hwm = U["HW_kBTU"]
+check(hwm["total"] == 17700 and hwm["after_hours"] == 12200, "heating total over a reset", str(hwm["total"]))
+check([d["total"] for d in hwm["days"]] == [8100, 4800, 4800] and any("reset" in n for n in hwm["notes"]), "heating per day and reset note")
+check(hwm["cost"]["rate_per_kbtu"] == 0.02 and hwm["cost"]["total"] == 354.0, "heating falls back to rate_per_kbtu", str(hwm["cost"]))
+g = U["Gas_Meter"]
+check(g["total"] == 232 and g["after_hours"] == 122 and g["cost"]["total"] == 69.6 and "approx_therms" not in g,
+      "gas m³ total and cost", str(g["total"]))
+tm = U["Boiler_Gas_Therms"]
+check(tm["total"] == 72 and tm["unit"] == "therms" and tm["cost"]["total"] == 72.0 and "approx_m3" not in tm,
+      "therms stay therms without a heating value", str(tm))
+w = U["DCW_Meter"]
+check(w["total"] == round(10260 * 0.00378541, 3) and w["days"][0]["total"] == round(7380 * 0.00378541, 3),
+      "water in m³ from US gallons", f"{w['total']} {w['days'][0]['total']}")
+check(w["peak_rate"] == round(600 * 0.00378541, 3) and w["cost"]["total"] == round(10260 * 0.00378541 * 2.5, 2), "water peak flow and cost")
+st = U["Steam_Flow"]
+check(st["total"] == round(23200 * 0.453592, 3) and st["peak_rate"] == 453.592 and st["peak_at"] == db.iso(local(2027, 1, 15, 7), TZ),
+      "steam in kg from lb/h", f"{st['total']} {st['peak_rate']} {st['peak_at']}")
+check(st["baseload_rate"] == round(200 * 0.453592, 3) and st["cost"]["total"] == round(23200 * 0.453592 * 0.05, 2), "steam baseload and cost")
+check(U["Main_kWh"]["total_kwh"] == 720 and U["Main_kWh"]["total"] == 720, "electricity has both the old and the new fields")
+
+print("Utilities: totals per commodity")
+check(list(by_c) == ["electricity", "thermal_heating", "thermal_cooling", "gas", "gas_therms", "water", "steam"],
+      "one total per commodity, heating and cooling apart, therms apart from m³", str(list(by_c)))
+check(u["totals"]["kwh"] == 720 and u["totals"]["meters"] == ["Main_kWh"], "the top-level totals are electricity only")
+check(by_c["thermal_cooling"]["meters"] == ["CHW_TonHrs"] and by_c["thermal_cooling"]["total"] == 27840,
+      "the tons rate on BTU-1 is left out of the cooling total")
+check(any("CHW_Tons (kBTU/h) is left out of the cooling (thermal) totals" in n for n in u["notes"]), "and that is explained", str(u["notes"]))
+check(by_c["thermal_heating"]["total"] == 17700 and by_c["thermal_heating"]["kwh_equiv"] == round(17700 / 3.41214, 3)
+      and by_c["thermal_heating"]["unit"] == "kBTU", "heating total with kWh-equivalent")
+check(by_c["gas"]["total"] == 232 and by_c["gas_therms"]["total"] == 72 and by_c["gas"]["unit"] == "m³", "gas m³ and therms are not added")
+check(by_c["water"]["cost"]["total"] == w["cost"]["total"] and by_c["steam"]["unit"] == "kg", "water and steam totals")
+check(not any("sub-meter" in n for n in u["notes"]), "no group adds more than one meter here")
+hv = energy.summary(conn2, {"gas_kbtu_per_m3": 36.6}, T0, T1, TZ, commodity="gas")
+check(hv["meters"][1]["approx_m3"] == round(7200 / 36.6, 3) or hv["meters"][0].get("approx_m3") == round(7200 / 36.6, 3),
+      "with a heating value, therms also show as approximate m³", str([m.get("approx_m3") for m in hv["meters"]]))
+gt = hv["totals"]["by_commodity"]
+check(list(gt) == ["gas"] and gt["gas"]["total"] == round(232 + 7200 / 36.6, 3) and gt["gas"]["approximate"],
+      "and the gas total adds them as approximate m³", str(gt))
+check(any(m.get("approx_therms") == round(232 * 36.6 / 100, 3) for m in hv["meters"]), "and m³ show as approximate therms")
+check(hv["totals"]["kwh"] is None and hv["totals"]["meters"] == [], "no electricity in a gas-only result")
+
+print("Utilities: filters and summary")
+check(sorted(m["name"] for m in energy.summary(conn2, {}, T0, T1, TZ, commodity="cooling")["meters"]) == ["CHW_TonHrs", "CHW_Tons"],
+      "commodity=cooling")
+check([m["name"] for m in energy.summary(conn2, {}, T0, T1, TZ, commodity="heating")["meters"]] == ["HW_kBTU"], "commodity=heating")
+check([m["name"] for m in energy.summary(conn2, {}, T0, T1, TZ, commodity="Water")["meters"]] == ["DCW_Meter"], "commodity=water")
+check([m["name"] for m in energy.summary(conn2, {}, T0, T1, TZ, commodity="thermal", meter="btu-1")["meters"]] == ["CHW_TonHrs", "CHW_Tons"],
+      "commodity and meter filters combine")
+bad = energy.summary(conn2, {}, T0, T1, TZ, commodity="propane")
+check(bad["meters"] == [] and bad["totals"] is None and "Unknown commodity" in bad["notes"][0], "an unknown commodity gives a note")
+umd = energy.summarize(u)
+check("## Cooling (thermal): kBTU, demand in kBTU/h" in umd and "## Water: m³, flow in m³/h" in umd and "## Electricity" in umd,
+      "the summary is grouped by commodity with units", umd[:600])
+check("| Day | kBTU | Occupied | After hours | Peak kBTU/h |" in umd and "| Total | After hours | Peak flow |" in umd,
+      "per-day tables and flow columns in the commodity's units")
+check("kWh eq" in umd and "read in ton-hours" in umd and "$278.40 CAD" in umd, "thermal equivalents, source units and costs are shown")
+check(umd.index("## Electricity") < umd.index("## Heating") < umd.index("## Cooling") < umd.index("## Natural gas") < umd.index("## Water")
+      < umd.index("## Steam"), "commodities in a fixed order")
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)
