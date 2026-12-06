@@ -1,0 +1,167 @@
+"""Vendor bolt-ons: optional modules that know one manufacturer's controllers.
+
+Each module in this package defines one VendorProfile subclass named PROFILE. Which
+profiles a station uses is set by vendors.enabled in config.yaml:
+
+    vendors:
+      enabled: auto            # auto (default): profiles whose devices answer; none; or a list
+      distech:                 # per-vendor settings, e.g. a read-only web API
+        api: {url: https://10.0.0.30, user_env: ECLYPSE_USER, password_env: ECLYPSE_PASSWORD}
+
+A profile that is not enabled adds nothing: no tags, no checks, no tools output.
+"""
+
+from __future__ import annotations
+
+import importlib
+import os
+import pkgutil
+import re
+from pathlib import Path
+from typing import Any
+
+from .base import ApiError, CheckContext, Finding, HttpApi, ProductLine, VendorProfile
+
+GUIDES = Path(__file__).resolve().parent / "guides"
+_REGISTRY: dict[str, VendorProfile] | None = None
+
+
+def registry() -> dict[str, VendorProfile]:
+    """Every bolt-on shipped with this copy, by id."""
+    global _REGISTRY
+    if _REGISTRY is None:
+        found: dict[str, VendorProfile] = {}
+        for mod in pkgutil.iter_modules([str(Path(__file__).parent)]):
+            if mod.name.startswith("_") or mod.name in ("base", "importers"):
+                continue
+            module = importlib.import_module(f"{__name__}.{mod.name}")
+            prof = getattr(module, "PROFILE", None)
+            if isinstance(prof, VendorProfile) and prof.id:
+                found[prof.id] = prof
+        _REGISTRY = dict(sorted(found.items()))
+    return _REGISTRY
+
+
+def ids() -> list[str]:
+    return list(registry())
+
+
+def settings(cfg: Any) -> dict:
+    return cfg.get("vendors") or {}
+
+
+def enabled_setting(cfg: Any) -> Any:
+    return settings(cfg).get("enabled", "auto")
+
+
+def detect(info: dict | None) -> list[dict]:
+    """Profiles that recognise this device, best first."""
+    out = []
+    for prof in registry().values():
+        score, why, line = prof.match(info or {})
+        if score > 0:
+            out.append({"id": prof.id, "score": score, "reason": why, "line": line})
+    return sorted(out, key=lambda d: -d["score"])
+
+
+def active(cfg: Any, info: dict | None) -> list[tuple[VendorProfile, ProductLine | None, str]]:
+    """(profile, product line, why) for every bolt-on this station uses."""
+    setting = enabled_setting(cfg)
+    reg = registry()
+    if setting in (None, False, "none", "off", []):
+        return []
+    hits = {d["id"]: d for d in detect(info)}
+    if isinstance(setting, str) and setting.lower() == "auto":
+        return [(reg[d["id"]], d["line"], d["reason"]) for d in hits.values() if d["score"] >= 0.6]
+    chosen = [setting] if isinstance(setting, str) else list(setting)
+    out = []
+    for vid in chosen:
+        prof = reg.get(str(vid).lower())
+        if prof is None:
+            continue
+        d = hits.get(prof.id)
+        out.append((prof, d["line"] if d else None, d["reason"] if d else "enabled in config.yaml"))
+    return out
+
+
+def validate(cfg: Any) -> str | None:
+    """A config error message, or None."""
+    setting = enabled_setting(cfg)
+    known = set(ids())
+    if isinstance(setting, str):
+        if setting.lower() in ("auto", "none", "off"):
+            pass
+        elif setting.lower() not in known:
+            return f"vendors.enabled: unknown bolt-on {setting!r}. Known: auto, none, {', '.join(sorted(known))}"
+    elif isinstance(setting, list):
+        bad = [s for s in setting if str(s).lower() not in known]
+        if bad:
+            return f"vendors.enabled: unknown bolt-on(s) {bad}. Known: {', '.join(sorted(known))}"
+    elif setting not in (None, False):
+        return "vendors.enabled must be auto, none, or a list of bolt-on ids"
+    for vid, opts in settings(cfg).items():
+        if vid == "enabled":
+            continue
+        if vid not in known:
+            return f"vendors.{vid}: no such bolt-on. Known: {', '.join(sorted(known))}"
+        api = (opts or {}).get("api") if isinstance(opts, dict) else None
+        if api:
+            if not isinstance(api, dict) or not re.match(r"^https?://", str(api.get("url") or "")):
+                return f"vendors.{vid}.api.url must start with http:// or https://"
+            if re.match(r"^https?://[^/]*@", str(api.get("url"))):
+                return f"vendors.{vid}.api.url: no user or password in the url; use user_env / password_env"
+            for k in ("user", "password", "token"):
+                if api.get(k):
+                    return (f"vendors.{vid}.api.{k}: do not put credentials in config.yaml. Name an environment "
+                            f"variable with {k}_env instead.")
+    return None
+
+
+def tagging_extras(cfg: Any, info: dict | None) -> dict:
+    """Abbreviations, equipment rules and exclusions contributed by the station's bolt-ons."""
+    abbrev: dict[str, list[str]] = {}
+    rules: list[dict] = []
+    exclude: list[dict] = []
+    for prof, _line, _why in active(cfg, info):
+        abbrev.update({k.lower(): list(v) for k, v in prof.abbrev.items()})
+        rules += [dict(r) for r in prof.equip_rules]
+        exclude += [dict(e) for e in prof.exclude]
+    return {"abbrev": abbrev, "equip_rules": rules, "exclude": exclude}
+
+
+def api_client(cfg: Any, prof: VendorProfile) -> HttpApi:
+    opts = (settings(cfg).get(prof.id) or {}).get("api") or {}
+    if not opts.get("url"):
+        raise ApiError("config", f"No API set up for {prof.name}. Add vendors.{prof.id}.api.url to config.yaml, with "
+                                 "user_env / password_env (or token_env) naming environment variables.")
+
+    def env(key: str) -> str | None:
+        name = opts.get(key)
+        if not name:
+            return None
+        val = os.environ.get(str(name))
+        if val is None:
+            raise ApiError("config", f"Environment variable {name} (vendors.{prof.id}.api.{key}) is not set.")
+        return val
+
+    return HttpApi(str(opts["url"]), user=env("user_env"), password=env("password_env"), token=env("token_env"),
+                   verify_tls=bool(opts.get("verify_tls", True)), ca_file=opts.get("ca_file"),
+                   timeout=float(opts.get("timeout_s", 10)), allow_http=bool(opts.get("allow_http", False)))
+
+
+def guide_sections(vendor_id: str) -> dict[str, str]:
+    """The vendor guide split by '## ' headings: {title: text}."""
+    path = GUIDES / f"{vendor_id}.md"
+    if not path.exists():
+        return {}
+    text = path.read_text(encoding="utf-8")
+    parts = re.split(r"(?m)^## ", text)
+    out = {"Overview": parts[0].strip()} if parts[0].strip() else {}
+    for chunk in parts[1:]:
+        title, _, body = chunk.partition("\n")
+        out[title.strip()] = body.strip()
+    return out
+
+
+__all__ = ["ApiError", "CheckContext", "Finding", "HttpApi", "ProductLine", "VendorProfile", "active", "api_client",
+           "detect", "guide_sections", "ids", "registry", "tagging_extras", "validate"]
