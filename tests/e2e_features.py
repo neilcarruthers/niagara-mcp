@@ -117,8 +117,8 @@ async def main() -> int:
     db.init(cv, vav)
     try:
         print("Stations and pollers")
-        check(wait_for(lambda: cj.execute("SELECT COUNT(*) AS n FROM current").fetchone()["n"] >= 49, 60),
-              "jace poller discovered and polled 49 points")
+        check(wait_for(lambda: cj.execute("SELECT COUNT(*) AS n FROM current").fetchone()["n"] >= 51, 60),
+              "jace poller discovered and polled 51 points")
         check(wait_for(lambda: cv.execute("SELECT COUNT(*) AS n FROM current").fetchone()["n"] >= 4, 60),
               "vav poller discovered and polled 4 points, into its own database")
         check(wait_for(lambda: cj.execute("SELECT COUNT(*) AS n FROM schedules").fetchone()["n"] == 3, 30),
@@ -147,12 +147,21 @@ async def main() -> int:
             check(ok and d["count"] == 4 and {p["name"] for p in d["points"]} >= {"VAV3_ZNT", "VAV3_ZNT_SP"},
                   "list_points station=vav reads the VAV controller's database", str(d)[:200])
             ok, d = await call(c, "list_points")
-            check(ok and d["count"] == 49, "without a station the default (jace) is used", str(d)[:100])
+            check(ok and d["count"] == 51, "without a station the default (jace) is used", str(d)[:100])
             ok, d = await call(c, "get_station_health", station="vav")
             check(ok and d["kind"] == "bacnet" and "cpu_pct" not in d and d["poller"]["running"],
                   "plain BACnet controller: health reports communications only", str(d)[:300])
             ok, d = await call(c, "get_station_health", station="jace")
             check(ok and "cpu_pct" in d, "JACE station still reports CPU and heap", str(d)[:200])
+            nv = (d.get("device") or {}).get("niagara") or {} if ok else {}
+            check(nv.get("version") == "4.14.0.162" and nv.get("major") == 4 and "4.15" in nv.get("note", ""),
+                  "station health reports the Niagara version and what it means", str(d.get("device"))[:300])
+            ok, d = await call(c, "get_station_health", station="vav")
+            check(ok and d["device"]["vendor"] == "Simulated Controls" and "niagara" not in d["device"],
+                  "a plain BACnet controller reports its vendor and software, with no Niagara version", str(d)[:300])
+            ok, d = await call(c, "list_stations")
+            check(ok and {s["station"]: s["software"] for s in d["stations"]} == {"jace": "4.14.0.162", "vav": "2.3.1"},
+                  "list_stations shows each station's software version", str(d)[:300])
             ok, d = await call(c, "list_points", station="nowhere")
             check(not ok and "No station named" in d and "jace" in d, "unknown station gives a clean error", d)
 
@@ -220,6 +229,34 @@ async def main() -> int:
             ev = [(e["event"], e["result"]) for e in d["entries"]] if ok else []
             check(ok and ("schedule_change", "ok") in ev and ("schedule_refused", "not in writes.schedules") in ev,
                   "schedule changes and refusals are in the audit log", str(ev)[:400])
+
+            print("Schedule exceptions")
+            ok, d = await call(c, "get_schedule", schedule="Occ_Sched_AHU1")
+            ex = d.get("exceptions") if ok else None
+            check(ok and ex and ex[0]["when"] == "every year on 12-25" and ex[0]["priority"] == 10,
+                  "get_schedule lists the holiday exceptions", str(d)[:400])
+            ok, d = await call(c, "propose_schedule_exception", station="jace", schedule="Occ_Sched_AHU1", action="add",
+                               date="2026-12-24", end_date="2027-01-02", periods=[{"time": "00:00", "value": "off"}],
+                               priority=12, reason="e2e holiday closure")
+            check(ok and d["preview"]["exception"] == "2026-12-24 to 2027-01-02 (priority 12): 00:00 -> 0" and d["token"],
+                  "propose_schedule_exception previews a holiday closure", str(d)[:400])
+            ok, d = await call(c, "confirm_schedule_exception", station="jace", token=d.get("token", ""))
+            check(ok and len(d["exceptions_now"]) == 2 and d["exceptions_now"][1].startswith("2026-12-24 to 2027-01-02"),
+                  "confirm_schedule_exception adds it and reads it back", str(d)[:400])
+            ok, d = await call(c, "get_schedule", schedule="Occ_Sched_AHU1", live=True)
+            check(ok and len(d["exceptions"]) == 2 and d["exceptions"][0]["when"] == "every year on 12-25",
+                  "the existing Christmas exception is untouched", str(d.get("exceptions"))[:300])
+            ok, d = await call(c, "propose_schedule_exception", station="jace", schedule="Occ_Sched_AHU1", action="remove",
+                               index=1, reason="e2e reopen")
+            token = d.get("token", "") if ok else ""
+            ok2, d2 = await call(c, "propose_schedule_exception", station="jace", schedule="Occ_Sched_Lobby",
+                                 action="add", date="2026-12-25", periods=[{"time": "00:00", "value": "off"}], reason="e2e")
+            check(not ok2 and "writes.schedules" in d2, "exceptions on a schedule outside the allowlist are refused", d2)
+            ok, d = await call(c, "confirm_schedule_exception", station="jace", token=token)
+            check(ok and len(d["exceptions_now"]) == 1, "removing an exception by its number", str(d)[:300])
+            ok, d = await call(c, "propose_schedule_exception", station="jace", schedule="Occ_Sched_AHU1", action="add",
+                               date="*-12-25", periods=[{"time": "00:00", "value": "off"}], priority=10, reason="dup")
+            check(not ok and "already on the schedule" in d, "a duplicate exception is refused", d)
 
             print("Per-station overrides")
             ok, d = await call(c, "propose_override", point="VAV3_ZNT_SP", value=23, reason="e2e vav", station="vav")
@@ -359,8 +396,28 @@ async def check_s223(c, cj) -> None:
           and "analog-input,40" in text, "the model carries equipment classes and BACnet references", text[:200])
 
 
+async def check_energy(c, cj) -> None:
+    print("Energy")
+    ok, d = await call(c, "energy_summary", since="-3d")
+    meters = {m["name"]: m for m in d.get("meters", [])} if ok else {}
+    check(ok and {"Main_kW", "Main_kWh", "Elec_Meter_kWh"} <= set(meters), "meters found: kW and kWh points and a station history",
+          str(list(meters))[:300])
+    h = meters.get("Elec_Meter_kWh", {})
+    check(h.get("total_kwh", 0) > 0 and h.get("days") and h.get("baseload_kw") is not None,
+          "the station's meter history gives daily kWh and baseload", str(h)[:300])
+    kw = meters.get("Main_kW", {})
+    check(kw.get("peak_kw") and 70 <= kw["peak_kw"] <= 100 and kw.get("total_kwh", 0) > 0,
+          "the kW point gives a peak and energy", str(kw)[:300])
+    check(ok and not meters.get("Main_kW", {}).get("in_totals", True) and meters.get("Main_kWh", {}).get("in_totals"),
+          "a kW and kWh pair for one meter is not counted twice", str({k: v.get("in_totals") for k, v in meters.items()}))
+    ok, d = await call(c, "energy_summary", station="vav")
+    check(ok and not d.get("meters") and "No electricity meters" in d.get("note", ""), "a station with no meters says so", str(d)[:200])
+    ok, d = await call(c, "building_report", days=1, save=False)
+    check(ok and "## Energy" in d["markdown"], "the building report includes energy")
+
+
 # Feature suites append async checks here: async def check_x(client, jace_conn) -> None
-EXTRA_CHECKS: list = [check_faults, check_cx, check_s223]
+EXTRA_CHECKS: list = [check_faults, check_cx, check_s223, check_energy]
 
 
 if __name__ == "__main__":
