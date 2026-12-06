@@ -90,6 +90,18 @@ energy:
   rate_per_klb_steam: null            # per 1000 lb
   currency: CAD                       # or USD (any three-letter code)
 
+# Vendor bolt-ons (vendors/): Honeywell, JCI Facility Explorer, KMC, Distech, iSMA, Phoenix Contact.
+# auto turns on the ones whose controller answers (by BACnet vendor ID, vendor name or model);
+# none turns them all off; or list them: [distech, kmc].
+vendors:
+  enabled: auto
+  # Read-only web API of a controller, where the bolt-on has one (Distech ECLYPSE, Phoenix PLCnext).
+  # Credentials are never stored here: name environment variables that hold them.
+  # distech:
+  #   api: {url: https://10.0.0.30, user_env: ECLYPSE_USER, password_env: ECLYPSE_PASSWORD, verify_tls: true}
+  #   (verify_tls: false only on a trusted network; or ca_file: path to the controller's certificate.
+  #    Credentials are only sent over https; allow_http: true is for a bench controller on an isolated network.)
+
 # BACnet Schedule objects in the export table are read at each discovery.
 schedules:
   enabled: true

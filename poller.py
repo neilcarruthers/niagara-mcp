@@ -33,6 +33,7 @@ log = logging.getLogger("niagara_mcp.poller")
 # A command older than this is never executed. It stops an override that was
 # confirmed while the poller was down from landing minutes or hours later.
 COMMAND_MAX_AGE_S = 30.0
+SLOW_COMMANDS = ("pa_sweep", "network_scan")  # run beside the queue, taking the BACnet lock per batch
 
 
 def _meta_hash(m: ObjectMeta) -> str:
@@ -47,6 +48,7 @@ class Poller:
         db.init(self.conn, cfg)
         self.client = BacnetClient(cfg)
         self.io_lock = asyncio.Lock()  # one BACnet exchange at a time: gentle on the JACE
+        self._slow_task: asyncio.Task | None = None
         self.online = False
         self.last_stored: dict[int, tuple[float | None, float, str]] = {}
         self._stop = asyncio.Event()
@@ -139,6 +141,14 @@ class Poller:
             async with self.io_lock:
                 info = await self.client.read_device_info()
             info["read_ts"] = ts
+            prev = self.conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
+            old = db.jl(prev["value"]) if prev else {}
+            for field in ("vendor", "vendor_id", "model", "firmware", "software", "database_revision", "name"):
+                if old and field in old and field in info and str(old.get(field)) != str(info.get(field)):
+                    self.conn.execute("INSERT INTO device_changes(ts, field, old, new) VALUES (?,?,?,?)",
+                                      (ts, field, None if old.get(field) is None else str(old.get(field)),
+                                       str(info.get(field))))
+                    log.info("Station %s changed: %s -> %s", field, old.get(field), info.get(field))
             self.conn.execute("INSERT INTO meta(key, value) VALUES ('device_info', ?) "
                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (db.jd(info),))
         except Exception as exc:  # noqa: BLE001
@@ -701,12 +711,79 @@ class Poller:
         snap["ts"] = ts
         return snap
 
+    async def _pa_sweep(self) -> dict:
+        """Read priority array, relinquish default and out-of-service for every commandable point."""
+        rows = self.conn.execute(
+            "SELECT id, object_type, instance FROM points WHERE present=1 AND commandable=1").fetchall()
+        objs = [(r["object_type"], int(r["instance"])) for r in rows]
+        states: dict = {}
+        for start in range(0, len(objs), 30):  # release the lock between batches so polling and writes go on
+            async with self.io_lock:
+                states.update(await self.client.read_command_states(objs[start:start + 30]))
+        ts = db.now()
+        with db.transaction(self.conn):
+            for r in rows:
+                st = states.get((r["object_type"], int(r["instance"])))
+                if st is None:
+                    continue
+                self.conn.execute(
+                    "INSERT INTO command_state(point_id, priority_array, relinquish_default, out_of_service, ts) "
+                    "VALUES (?,?,?,?,?) ON CONFLICT(point_id) DO UPDATE SET priority_array=excluded.priority_array, "
+                    "relinquish_default=excluded.relinquish_default, out_of_service=excluded.out_of_service, ts=excluded.ts",
+                    (r["id"], db.jd(st["priority_array"]), db.jd(st["relinquish_default"]),
+                     None if st["out_of_service"] is None else int(st["out_of_service"]), ts))
+        return {"points": len(rows), "read": len(states), "ts": ts}
+
+    async def _network_scan(self, opts: dict) -> dict:
+        """Who-Is across the network; remember every device that answers and which went quiet."""
+        timeout = max(2.0, min(float(opts.get("timeout_s") or 5), 30.0))
+        known = {(r["address"], r["device_instance"]) for r in self.conn.execute(
+            "SELECT address, device_instance FROM network_devices WHERE name IS NOT NULL")}
+        # describing a device costs up to four reads; cap it per scan so polling is not held up for long
+        # on a big site (the rest are described on the next scan)
+        found = await self.client.discover(opts.get("target") or None, timeout=timeout, known=known, max_details=40,
+                                           lock=self.io_lock)
+        ts = db.now()
+        seen = set()
+        with db.transaction(self.conn):
+            for d in found:
+                key = (d["address"], int(d["device_instance"]))
+                seen.add(key)
+                self.conn.execute(
+                    "INSERT INTO network_devices(address, device_instance, vendor_id, name, vendor, model, software, "
+                    "first_seen, last_seen, seen, missed) VALUES (?,?,?,?,?,?,?,?,?,1,0) "
+                    "ON CONFLICT(address, device_instance) DO UPDATE SET vendor_id=excluded.vendor_id, "
+                    "name=COALESCE(excluded.name, name), vendor=COALESCE(excluded.vendor, vendor), "
+                    "model=COALESCE(excluded.model, model), software=COALESCE(excluded.software, software), "
+                    "last_seen=excluded.last_seen, seen=seen+1, missed=0",
+                    (d["address"], int(d["device_instance"]), d.get("vendor_id"), d.get("name"), d.get("vendor"),
+                     d.get("model"), d.get("software"), ts, ts))
+            if not opts.get("target"):
+                for r in self.conn.execute("SELECT address, device_instance FROM network_devices").fetchall():
+                    if (r["address"], r["device_instance"]) not in seen:
+                        self.conn.execute("UPDATE network_devices SET missed=missed+1 WHERE address=? AND "
+                                          "device_instance=?", (r["address"], r["device_instance"]))
+                # forget devices gone for 10 scans in a row (re-addressed or removed)
+                self.conn.execute("DELETE FROM network_devices WHERE missed >= 10")
+            self.conn.execute("INSERT INTO meta(key, value) VALUES ('last_network_scan', ?) ON CONFLICT(key) DO "
+                              "UPDATE SET value=excluded.value",
+                              (db.jd({"ts": ts, "answered": len(found), "target": opts.get("target")}),))
+        return {"answered": len(found), "ts": ts}
+
     async def _execute(self, cmd) -> dict:
         kind = cmd["kind"]
         if kind == "discover":
             return await self.discover()
         if kind in ("read_schedule", "schedule_write", "exception_write"):
             return await self._schedule_command(cmd)
+        if kind == "pa_sweep":
+            return await self._pa_sweep()  # takes the BACnet lock per batch
+        if kind == "network_scan":
+            return await self._network_scan(db.jl(cmd["payload"]) or {})
+        if kind == "device_clock":
+            async with self.io_lock:
+                clock = await self.client.read_clock_detail()
+            return {**clock, "laptop_utc_ts": db.now()}
         point = self.conn.execute("SELECT * FROM points WHERE id=?", (cmd["point_id"],)).fetchone()
         if point is None:
             raise BacnetError("unknown_object", "That point is not in the database.")
@@ -821,42 +898,55 @@ class Poller:
                              detail={"command_id": cmd["id"], "age_s": round(age, 1)},
                              log_path=self.cfg.audit_log_path)
                 continue
-            self.conn.execute("UPDATE commands SET status='running', started_ts=? WHERE id=?", (db.now(), cmd["id"]))
-            try:
-                result = await self._execute(cmd)
-                self.conn.execute(
-                    "UPDATE commands SET status='done', completed_ts=?, result=? WHERE id=?",
-                    (db.now(), db.jd(result), cmd["id"]),
-                )
-                self._set_online(True)
-            except BacnetError as exc:
-                if exc.kind in ("timeout", "unconfirmed"):
-                    self._set_online(False, exc.message)
-                self.conn.execute(
-                    "UPDATE commands SET status='failed', completed_ts=?, error_kind=?, error=? WHERE id=?",
-                    (db.now(), exc.kind, exc.message, cmd["id"]),
-                )
-                if cmd["kind"] in ("schedule_write", "exception_write") and exc.kind != "readback_mismatch":
-                    sid = db.jl(cmd["payload"]).get("schedule_id")
-                    srow = self.conn.execute("SELECT name FROM schedules WHERE id=?", (sid,)).fetchone()
-                    db.audit(self.conn, "exception_change" if cmd["kind"] == "exception_write" else "schedule_change", actor="poller", obj=srow["name"] if srow else None,
-                             reason=cmd["reason"], result=f"failed:{exc.kind}",
-                             detail={"command_id": cmd["id"], "error": exc.message},
-                             log_path=self.cfg.audit_log_path)
-                if cmd["kind"] in ("override", "release") and exc.kind != "readback_mismatch":
-                    name = self.conn.execute("SELECT name FROM points WHERE id=?", (cmd["point_id"],)).fetchone()
-                    db.audit(self.conn, cmd["kind"], actor="poller", obj=name["name"] if name else None,
-                             new_value=cmd["value"], priority=cmd["priority"], reason=cmd["reason"],
-                             result=f"failed:{exc.kind}", detail={"command_id": cmd["id"], "error": exc.message},
-                             log_path=self.cfg.audit_log_path)
-            except Exception as exc:  # never leave a command stuck in 'running'
-                log.exception("Command %s crashed", cmd["id"])
-                self.conn.execute(
-                    "UPDATE commands SET status='failed', completed_ts=?, error_kind='internal', error=? WHERE id=?",
-                    (db.now(), f"Poller error: {exc.__class__.__name__}", cmd["id"]),
-                )
+            if cmd["kind"] in SLOW_COMMANDS:
+                # sweeps and scans run beside the queue, so an override or release is never stuck behind one
+                if self._slow_task is not None and not self._slow_task.done():
+                    continue  # one at a time; it waits (and expires if the first takes too long)
+                self.conn.execute("UPDATE commands SET status='running', started_ts=? WHERE id=?", (db.now(), cmd["id"]))
+                self._slow_task = asyncio.create_task(self._run_one(cmd, started=True))
+                done += 1
+                continue
+            await self._run_one(cmd)
             done += 1
         return done
+
+
+    async def _run_one(self, cmd, started: bool = False) -> None:
+        if not started:
+            self.conn.execute("UPDATE commands SET status='running', started_ts=? WHERE id=?", (db.now(), cmd["id"]))
+        try:
+            result = await self._execute(cmd)
+            self.conn.execute(
+                "UPDATE commands SET status='done', completed_ts=?, result=? WHERE id=?",
+                (db.now(), db.jd(result), cmd["id"]),
+            )
+            self._set_online(True)
+        except BacnetError as exc:
+            if exc.kind in ("timeout", "unconfirmed"):
+                self._set_online(False, exc.message)
+            self.conn.execute(
+                "UPDATE commands SET status='failed', completed_ts=?, error_kind=?, error=? WHERE id=?",
+                (db.now(), exc.kind, exc.message, cmd["id"]),
+            )
+            if cmd["kind"] in ("schedule_write", "exception_write") and exc.kind != "readback_mismatch":
+                sid = db.jl(cmd["payload"]).get("schedule_id")
+                srow = self.conn.execute("SELECT name FROM schedules WHERE id=?", (sid,)).fetchone()
+                db.audit(self.conn, "exception_change" if cmd["kind"] == "exception_write" else "schedule_change", actor="poller", obj=srow["name"] if srow else None,
+                         reason=cmd["reason"], result=f"failed:{exc.kind}",
+                         detail={"command_id": cmd["id"], "error": exc.message},
+                         log_path=self.cfg.audit_log_path)
+            if cmd["kind"] in ("override", "release") and exc.kind != "readback_mismatch":
+                name = self.conn.execute("SELECT name FROM points WHERE id=?", (cmd["point_id"],)).fetchone()
+                db.audit(self.conn, cmd["kind"], actor="poller", obj=name["name"] if name else None,
+                         new_value=cmd["value"], priority=cmd["priority"], reason=cmd["reason"],
+                         result=f"failed:{exc.kind}", detail={"command_id": cmd["id"], "error": exc.message},
+                         log_path=self.cfg.audit_log_path)
+        except Exception as exc:  # never leave a command stuck in 'running'
+            log.exception("Command %s crashed", cmd["id"])
+            self.conn.execute(
+                "UPDATE commands SET status='failed', completed_ts=?, error_kind='internal', error=? WHERE id=?",
+                (db.now(), f"Poller error: {exc.__class__.__name__}", cmd["id"]),
+            )
 
     # --------------------------------------------------------- maintenance
     def rollup(self) -> int:

@@ -28,11 +28,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 
 import db
+import fieldtools
 import overrides
 import quality
 import schedules as sched
 import tagger
 import trendlog
+import vendors
 from config import Config, ConfigError, load_stations
 
 try:
@@ -299,7 +301,7 @@ def _require_poller(conn: sqlite3.Connection) -> None:
 
 async def _command(kind: str, point_id: int | None = None, value: float | None = None,
                    priority: int | None = None, reason: str | None = None,
-                   timeout: float | None = None, payload: dict | None = None) -> dict:
+                   timeout: float | None = None, payload: dict | None = None, pending_msg: str | None = None) -> dict:
     """Hand a request to the poller and wait for its result."""
     timeout = timeout or float(CFG["writes"].get("command_timeout_s", 15))
     with closing(_conn()) as conn:
@@ -319,10 +321,10 @@ async def _command(kind: str, point_id: int | None = None, value: float | None =
                     "WHERE id=? AND status='pending'", (db.now(), cid)).rowcount
                 if cancelled:
                     raise ToolError("The poller did not pick the request up in time; it was cancelled and nothing was sent.")
-                raise ToolError(
+                raise ToolError(pending_msg or (
                     "The poller started the request but has not finished. Do not repeat it; check the "
                     "point with get_priority_array first."
-                )
+                ))
 
 
 def _parse_time(text: str, default: float) -> float:
@@ -2162,6 +2164,516 @@ def energy_summary(since: str = "-7d", end: str = "now", meter: str = "", commod
                           "(kWh, kW, kBTU, tons, ton-hours, m³, gallons, therms, lb), and no station history named "
                           "like a meter. Export the meter points with their units, or name/tag them clearly.")
     return result
+
+
+# ================================================================ vendor bolt-ons
+API_READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+
+
+def _vendor_ctx(conn: sqlite3.Connection) -> tuple[dict, list]:
+    row = conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
+    info = db.jl(row["value"]) if row else {}
+    return info, vendors.active(CFG, info)
+
+
+def _vendor(name: str):
+    reg = vendors.registry()
+    key = (name or "").strip().lower()
+    if key in reg:
+        return reg[key]
+    for prof in reg.values():
+        if key and (key in prof.name.lower() or prof.name.lower().startswith(key)):
+            return prof
+    raise ToolError(f"No bolt-on called {name!r}. Bolt-ons: {', '.join(f'{p.id} ({p.name})' for p in reg.values())}.")
+
+
+@_tool(READ)
+def vendor_info() -> dict:
+    """Which vendor bolt-ons this station uses, and what they know about its controller: product line,
+    BACnet behaviour (APDU size, segmentation, priorities the vendor's own logic uses), engineering tools
+    and file types, and the read-only web API actions available.
+
+    Facts carry a status: VERIFIED (vendor document), LIKELY (credible secondary source) or UNVERIFIED.
+    Say so when you pass on anything that is not VERIFIED.
+    """
+    with closing(_conn()) as conn:
+        info, act = _vendor_ctx(conn)
+    device = {k: info.get(k) for k in ("name", "vendor", "vendor_id", "model", "firmware", "software")
+              if info.get(k) is not None}
+    out: dict[str, Any] = {"device": device or None, "setting": vendors.enabled_setting(CFG)}
+    if not info:
+        out["note"] = "The poller has not read the device object yet; detection needs a discovery pass."
+    out["active"] = [{**prof.describe(line), "matched_by": why} for prof, line, why in act]
+    act_ids = {p.id for p, _, _ in act}
+    others = [d for d in vendors.detect(info) if d["id"] not in act_ids]
+    if others:
+        out["also_matches"] = [{"id": d["id"], "reason": d["reason"], "score": d["score"]} for d in others]
+    advice = []
+    for prof, line, _ in act:
+        q = prof.line_quirks(line)
+        rpm = q.get("rpm_batch")
+        if isinstance(rpm, int) and int(CFG["poller"]["rpm_batch"]) > rpm:
+            advice.append(f"{prof.name}: poller.rpm_batch is {CFG['poller']['rpm_batch']}; {rpm} or fewer is "
+                          "suggested for this controller.")
+        use = (q.get("priorities") or {}).get(CFG.write_priority)
+        if use:
+            advice.append(f"{prof.name} uses priority {CFG.write_priority} for: {use}. Overrides from this tool sit in "
+                          "the same slot, so a vendor tool or 'set to auto' can clear them, and they can clear the "
+                          "vendor's. Consider writes.priority 9 or 10 for this site.")
+    if advice:
+        out["config_advice"] = advice
+    out["available"] = vendors.ids()
+    return out
+
+
+def _check_context(conn: sqlite3.Connection, info: dict, line) -> vendors.CheckContext:
+    pts = [dict(r) for r in conn.execute(
+        "SELECT id, name, object_type, instance, units, commandable, description, extra FROM points WHERE present=1")]
+    cur = {r["point_id"]: dict(r) for r in conn.execute("SELECT * FROM current")}
+    return vendors.CheckContext(points=pts, current=cur, info=info, cfg=CFG, product_line=line)
+
+
+@_tool(READ)
+def vendor_checks() -> dict:
+    """Run the checks the station's vendor bolt-ons know about (diagnostic points out of range,
+    vendor-specific configuration problems), plus the vendor-neutral field checks every station gets.
+    Uses the last poll; nothing is written.
+    """
+    import vendor_common
+
+    with closing(_conn()) as conn:
+        info, act = _vendor_ctx(conn)
+        ctx = _check_context(conn, info, act[0][1] if act else None)
+    findings = [f.as_dict() for f in vendor_common.run(ctx)]
+    for prof, line, _ in act:
+        ctx.product_line = line
+        for f in vendor_common.health(prof, ctx) + prof.checks(ctx):
+            findings.append({"bolt_on": prof.id, **f.as_dict()})
+    order = {"fault": 0, "warn": 1, "info": 2}
+    findings.sort(key=lambda f: order.get(f["level"], 3))
+    return {"bolt_ons": [p.id for p, _, _ in act], "findings": findings,
+            "summary": {lvl: sum(f["level"] == lvl for f in findings) for lvl in ("fault", "warn", "info")}}
+
+
+@_tool(READ)
+def vendor_guide(vendor: str = "", topic: str = "") -> dict:
+    """Field notes for a vendor's product line: programming and configuration workflow, commissioning,
+    MS/TP and IP setup, backups and firmware, tool file types, known problems and their fixes.
+
+    No vendor: lists the bolt-ons. A vendor without a topic: lists its topics. With a topic: that section.
+    Quote it as field notes with their sources, not as the vendor's own instructions.
+    """
+    reg = vendors.registry()
+    if not vendor:
+        return {"bolt_ons": [{"id": p.id, "name": p.name, "topics": list(vendors.guide_sections(p.id))}
+                             for p in reg.values()]}
+    prof = _vendor(vendor)
+    sections = vendors.guide_sections(prof.id)
+    if not sections:
+        return {"vendor": prof.name, "topics": [], "note": "No guide written for this bolt-on yet."}
+    if not topic:
+        return {"vendor": prof.name, "topics": list(sections), "overview": sections.get("Overview", "")}
+    key = topic.strip().lower()
+    hit = next((t for t in sections if t.lower() == key), None) or \
+        next((t for t in sections if key in t.lower()), None) or \
+        next((t for t in sections if key in sections[t].lower()), None)
+    if hit is None:
+        raise ToolError(f"No topic like {topic!r} for {prof.name}. Topics: {', '.join(sections)}.")
+    return {"vendor": prof.name, "topic": hit, "text": sections[hit]}
+
+
+@_tool(LOCAL_WRITE)
+def import_points_list(path: str, format: str = "auto", all_devices: bool = False) -> dict:
+    """Load the points list the engineering tool says this controller should have, to check the station
+    against it (compare_points_list). Replaces the station's previous imported list.
+
+    path: a file on this computer. Formats: ede (BACnet EDE export, written by many tools), csv, xlsx (a
+    header row naming the object name and type/instance, or a combined object id such as AV:12).
+    Rows for other device instances are left out unless all_devices=true.
+    """
+    from vendors import importers as vimp
+
+    try:
+        res = vimp.load(path, format)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    with closing(_conn()) as conn:
+        dev = conn.execute("SELECT device_instance FROM poller_status WHERE id=1").fetchone()["device_instance"] \
+            or CFG["bacnet"].get("jace_device_instance")
+        rows = res.points
+        others = 0
+        if dev is not None and not all_devices and any(p.device_instance is not None for p in rows):
+            keep = [p for p in rows if p.device_instance in (None, int(dev))]
+            others = len(rows) - len(keep)
+            rows = keep
+        if not rows:
+            raise ToolError("Nothing to import: " + ("; ".join(res.warnings) or "the file has no points") +
+                            (f" ({others} rows were for other devices; pass all_devices=true)" if others else ""))
+        with db.transaction(conn):
+            conn.execute("DELETE FROM imported_points")
+            conn.executemany(
+                "INSERT INTO imported_points(name, object_type, instance, device_instance, description, units, "
+                "settable, extra) VALUES (?,?,?,?,?,?,?,?)",
+                [(p.name, p.object_type, p.instance, p.device_instance, p.description, p.units,
+                  None if p.settable is None else int(p.settable), db.jd(p.extra)) for p in rows])
+            conn.execute("INSERT INTO meta(key, value) VALUES ('points_list', ?) ON CONFLICT(key) DO UPDATE SET "
+                         "value=excluded.value", (db.jd({"source": str(Path(path).expanduser()), "format": res.format,
+                                                         "meta": res.meta, "ts": db.now(), "rows": len(rows)}),))
+        _audit(conn, "import_points_list", obj=Path(path).name, new_value=f"{len(rows)} rows ({res.format})",
+               result="ok")
+    out: dict[str, Any] = {"imported": len(rows), "format": res.format, "file": Path(path).name}
+    if others:
+        out["other_devices_skipped"] = others
+    if res.meta:
+        out["file_info"] = res.meta
+    if res.warnings:
+        out["warnings"] = res.warnings[:20]
+    out["comparison"] = _compare_points()["counts"]
+    return out
+
+
+@_tool(READ)
+def compare_points_list() -> dict:
+    """Compare the imported engineering points list with what the station actually exports: points
+    missing on the station, station points not in the list, renamed objects, units that differ, and points
+    the list says are settable but the station does not export as commandable.
+    """
+    return _compare_points()
+
+
+def _compare_points() -> dict:
+    from vendors import importers as vimp
+
+    with closing(_conn()) as conn:
+        meta = conn.execute("SELECT value FROM meta WHERE key='points_list'").fetchone()
+        if meta is None:
+            raise ToolError("No points list imported for this station yet. Use import_points_list first.")
+        expected = [dict(r) for r in conn.execute("SELECT * FROM imported_points")]
+        station = [dict(r) for r in conn.execute(
+            "SELECT name, object_type, instance, units, commandable FROM points WHERE present=1 "
+            "AND object_type NOT IN ('device', 'trend-log')")]
+    result = vimp.compare(expected, station)
+    m = db.jl(meta["value"])
+    result["list"] = {"file": Path(m.get("source", "")).name, "format": m.get("format"), "imported_at": _iso(m.get("ts"))}
+    return result
+
+
+@_tool(API_READ)
+def vendor_api(vendor: str, action: str = "", params: dict | None = None) -> dict:
+    """Ask a controller's own web API for something BACnet does not show (read-only). Needs
+    vendors.<id>.api in config.yaml; credentials come from environment variables.
+
+    No action: lists the actions this bolt-on offers. Nothing is ever written through these APIs.
+    """
+    prof = _vendor(vendor)
+    if not prof.api_actions:
+        raise ToolError(f"The {prof.name} bolt-on has no web API actions.")
+    if not action:
+        return {"vendor": prof.name, "actions": [{"name": a.name, "description": a.description,
+                                                  "params": list(a.params), "status": a.status}
+                                                 for a in prof.api_actions]}
+    act = next((a for a in prof.api_actions if a.name == action), None)
+    if act is None:
+        raise ToolError(f"No action {action!r}. Actions: {', '.join(a.name for a in prof.api_actions)}.")
+    params = dict(params or {})
+    unknown = set(params) - set(act.params)
+    if unknown:
+        raise ToolError(f"Unknown parameter(s) {sorted(unknown)}; {action} takes {list(act.params) or 'none'}.")
+    try:
+        api = vendors.api_client(CFG, prof)
+        data = act.run(api, params)
+    except vendors.ApiError as exc:
+        raise ToolError(exc.message) from None
+    raw = json.dumps(data, default=str)
+    if len(raw) > 200_000:
+        data = {"truncated": True, "bytes": len(raw), "first_part": raw[:200_000],
+                "note": "Large reply cut at 200 kB; ask for one object type or object instead."}
+    out = {"vendor": prof.name, "action": action, "status": act.status, "data": data}
+    if act.status != "VERIFIED":
+        out["note"] = ("This API call is built from documentation that has not been checked against a real "
+                       "controller yet. Treat odd results as a possible mismatch in the bolt-on, not the controller.")
+    return out
+
+
+# ================================================================ field tools (every station)
+_SLOW_TIMEOUT = 300.0
+_SLOW_PENDING = ("The poller is still working through it (sweeps and scans run beside polling and never hold up "
+                 "overrides or releases). Wait a minute and call again with live=false to see the result.")
+
+def _vendor_priorities(conn: sqlite3.Connection) -> dict[int, str]:
+    _info, act = _vendor_ctx(conn)
+    out: dict[int, str] = {}
+    for prof, line, _ in act:
+        for k, v in (prof.line_quirks(line).get("priorities") or {}).items():
+            out.setdefault(int(k), f"{v} ({prof.name})")
+    return out
+
+
+@_tool(READ)
+async def override_sweep(live: bool = True) -> dict:
+    """What is in hand: every commandable point's priority array, relinquish default and out-of-service flag.
+
+    Lists points with any priority slot in use, what is in control and what that priority means (the BACnet
+    standard meaning, or the vendor's own use from its bolt-on), points held by priorities 1-7, overrides at
+    this tool's priority that were not placed through it, out-of-service points, and relinquish defaults that
+    look unsafe. live=true reads everything fresh through the poller first (one ReadPropertyMultiple pass);
+    live=false uses the last sweep.
+    """
+    warning = None
+    if live:
+        try:
+            await _command("pa_sweep", timeout=_SLOW_TIMEOUT, pending_msg=_SLOW_PENDING)
+        except ToolError as exc:
+            warning = f"Live sweep not done ({exc}); showing the last stored sweep."
+    with closing(_conn()) as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT p.id, p.name, p.object_type, p.units, s.priority_array, s.relinquish_default, s.out_of_service, "
+            "s.ts FROM points p JOIN command_state s ON s.point_id=p.id WHERE p.present=1 AND p.commandable=1")]
+        if not rows:
+            raise ToolError("No sweep stored yet for this station. Run override_sweep with live=true (needs the poller).")
+        for r in rows:
+            r["priority_array"] = db.jl(r["priority_array"])
+            r["relinquish_default"] = db.jl(r["relinquish_default"])
+        ours = {r["point_id"]: dict(r) for r in conn.execute("SELECT * FROM active_overrides")}
+        vp = _vendor_priorities(conn)
+    out = fieldtools.analyze_overrides(rows, ours=ours, our_priority=CFG.write_priority, vendor_priorities=vp)
+    out["read_at"] = _iso(min(r["ts"] or 0 for r in rows))  # the oldest reading among them
+    if warning:
+        out["warning"] = warning
+    if vp:
+        out["vendor_priority_use"] = {str(k): v for k, v in sorted(vp.items())}
+    return out
+
+
+@_tool(READ)
+async def network_scan(live: bool = True, timeout_s: float = 5.0, target: str = "") -> dict:
+    """Who-Is sweep of the BACnet network the poller is on (including MS/TP trunks behind routers): every
+    device that answers, duplicate device instances, MS/TP MAC gaps and duplicates per network, slave-only
+    MACs above 127, and devices that answered before but not this time. Each device's vendor bolt-on is named.
+
+    live=false shows the last scan. target limits the Who-Is to one address (e.g. '2001:5' or '10.0.0.40').
+    Broadcasts reach other subnets only through a BBMD. Up to 40 new devices are described (name, vendor,
+    model) per scan; scan again to fill in the rest on a big site.
+    """
+    target = (target or "").strip()
+    if target and not re.fullmatch(r"(\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?|\d{1,5}:(\d{1,3}|\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?))",
+                                   target):
+        raise ToolError("target: an IP (10.0.0.40 or 10.0.0.40:47809) or network:MAC (2001:5).")
+    if not 1 <= float(timeout_s) <= 30:
+        raise ToolError("timeout_s must be 1-30.")
+    warning = None
+    if live:
+        try:
+            await _command("network_scan", payload={"timeout_s": timeout_s, "target": target or None},
+                           timeout=_SLOW_TIMEOUT + 4 * float(timeout_s), pending_msg=_SLOW_PENDING)
+        except ToolError as exc:
+            warning = f"Live scan not done ({exc}); showing the last stored scan."
+    with closing(_conn()) as conn:
+        devs = [dict(r) for r in conn.execute("SELECT * FROM network_devices ORDER BY address")]
+        last = conn.execute("SELECT value FROM meta WHERE key='last_network_scan'").fetchone()
+    if not devs:
+        raise ToolError("No devices recorded yet. Run network_scan with live=true (needs the poller).")
+    out = fieldtools.analyze_network(devs)
+    if warning:
+        out["warning"] = warning
+    reg = vendors.registry()
+    by_prof: dict[str, list[dict]] = {}
+    listing = []
+    for d in devs:
+        hits = vendors.detect({"vendor_id": d.get("vendor_id"), "vendor": d.get("vendor"), "model": d.get("model")})
+        item = {"address": d["address"], "device_instance": d["device_instance"], "name": d.get("name"),
+                "vendor": d.get("vendor"), "vendor_id": d.get("vendor_id"), "model": d.get("model"),
+                "software": d.get("software"), "last_seen": _iso(d.get("last_seen"))}
+        if hits:
+            item["bolt_on"] = hits[0]["id"]
+            if not d.get("missed"):
+                by_prof.setdefault(hits[0]["id"], []).append(d)
+            if hits[0]["line"] is not None:
+                item["product_line"] = hits[0]["line"].name
+        listing.append({k: v for k, v in item.items() if v is not None})
+    notes = []
+    for pid, items in by_prof.items():
+        notes += [{"bolt_on": pid, **f.as_dict()} for f in reg[pid].network_notes(items)]
+    if notes:
+        out["vendor_notes"] = notes
+    out["device_list"] = listing[:300]
+    if last:
+        lm = db.jl(last["value"])
+        out["last_scan"] = {"at": _iso(lm.get("ts")), "answered": lm.get("answered"), "target": lm.get("target")}
+    return out
+
+
+@_tool(READ)
+def device_inventory() -> dict:
+    """The station's identity (vendor, model, firmware, software, database revision, max APDU, segmentation)
+    and every change seen since the poller started watching: a firmware update or a program download shows
+    up here. Also counts the devices found by network_scan by vendor and model.
+    """
+    with closing(_conn()) as conn:
+        info = _device_info(conn) or {}
+        row = conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
+        raw = db.jl(row["value"]) if row else {}
+        changes = [{"at": _iso(r["ts"]), "field": r["field"], "from": r["old"], "to": r["new"]}
+                   for r in conn.execute("SELECT * FROM device_changes ORDER BY ts DESC LIMIT 100")]
+        models = conn.execute("SELECT COALESCE(vendor, 'vendor id ' || vendor_id) AS v, model, software, COUNT(*) AS n "
+                              "FROM network_devices GROUP BY 1, 2, 3 ORDER BY n DESC").fetchall()
+    for k in ("vendor_id", "max_apdu", "segmentation", "database_revision"):
+        if raw.get(k) is not None:
+            info[k] = raw[k]
+    out: dict[str, Any] = {"station": info or None, "changes": changes}
+    if not changes:
+        out["note"] = "No identity changes seen yet (the poller records them at each discovery)."
+    if models:
+        out["network_models"] = [{"vendor": r["v"], "model": r["model"], "software": r["software"], "count": r["n"]}
+                                 for r in models][:100]
+    return out
+
+
+@_tool(READ)
+async def check_clock() -> dict:
+    """The controller's clock against this computer's, in the site's time zone: drift, a one-hour (DST or
+    time zone) error, and the BACnet UTC offset and daylight-saving flag where the device reports them.
+    """
+    clock = await _command("device_clock")
+    return fieldtools.clock_audit(clock, CFG["site"].get("tz"))
+
+
+@_tool(READ)
+def alarm_audit(since: str = "-7d") -> dict:
+    """Alarm tuning help: the points that make most of the alarms, alarms that cleared within a minute
+    (chatter), alarms still open and for how long, and alarms per day.
+    """
+    start = _parse_time(since, db.now() - 7 * 86400)
+    with closing(_conn()) as conn:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT a.*, p.name FROM alarms a JOIN points p ON p.id=a.point_id WHERE a.start_ts >= ? OR a.end_ts IS NULL",
+            (start,))]
+    out = fieldtools.alarm_audit(rows, start, db.now())
+    out["since"] = _iso(start)
+    return out
+
+
+@_tool(LOCAL_WRITE)
+def export_points_list(format: str = "csv") -> dict:
+    """Write the station's points list to a file for I/O sheets, labels or another tool: csv (name, object,
+    description, units, commandable, equipment, last value, tags), xlsx, or ede (BACnet EDE, which most
+    engineering tools and supervisors can import). Saved under the exports folder.
+    """
+    fmt = format.lower().strip()
+    if fmt not in ("csv", "xlsx", "ede"):
+        raise ToolError("format must be csv, xlsx or ede.")
+    with closing(_conn()) as conn:
+        rows = conn.execute(
+            "SELECT p.*, c.value, c.value_text FROM points p LEFT JOIN current c ON c.point_id=p.id "
+            "WHERE p.present=1 ORDER BY p.name").fetchall()
+        dev = conn.execute("SELECT device_instance FROM poller_status WHERE id=1").fetchone()["device_instance"]
+    pts = [{"name": r["name"], "object": db.short_id(r["object_type"], r["instance"]), "object_type": r["object_type"],
+            "instance": r["instance"], "description": r["description"], "units": r["units"],
+            "commandable": bool(r["commandable"]), "equip": r["equip_id"] or "",
+            "value": r["value_text"] if r["value_text"] is not None else r["value"],
+            "tags": " ".join(sorted(k for k, v in (db.jl(r["tags"]) or {}).items() if v is True or v == "m:"))}
+           for r in rows]
+    if not pts:
+        raise ToolError("No points stored yet; let the poller run a discovery first.")
+    out_dir = CFG.exports_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"{CFG['site']['id']}_{CFG.station}_points_{datetime.now().strftime('%Y%m%d')}"
+    if fmt == "csv":
+        path = out_dir / f"{stem}.csv"
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:  # csv already ends lines with \r\n
+            fh.write(fieldtools.points_csv(pts))
+    elif fmt == "ede":
+        path = out_dir / f"{stem}_EDE.csv"
+        # EDE readers expect the Windows (ANSI) code page; characters it lacks become '?'
+        with open(path, "w", encoding="cp1252", errors="replace", newline="") as fh:
+            fh.write(fieldtools.points_ede(pts, dev, CFG["site"]["name"]))
+    else:
+        try:
+            import openpyxl
+        except ImportError:
+            raise ToolError("openpyxl is not installed; run setup again, or use format=csv.") from None
+        wb = openpyxl.Workbook()
+        ws = wb.active
+        ws.title = "Points"
+        cols = ["name", "object", "description", "units", "commandable", "equip", "value", "tags"]
+        ws.append(["Object Name", "Object ID", "Description", "Units", "Commandable", "Equipment", "Value", "Tags"])
+        for p in pts:
+            ws.append([p[c] if not isinstance(p[c], bool) else ("Yes" if p[c] else "") for c in cols])
+        ws.freeze_panes = "A2"
+        for col, width in zip("ABCDEFGH", (34, 10, 40, 18, 12, 14, 12, 40), strict=True):
+            ws.column_dimensions[col].width = width
+        path = out_dir / f"{stem}.xlsx"
+        wb.save(path)
+    return {"saved_to": str(path), "points": len(pts), "format": fmt}
+
+
+def _snapshot_data(conn: sqlite3.Connection) -> dict:
+    row = conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
+    identity = {k: v for k, v in (db.jl(row["value"]) if row else {}).items() if k != "read_ts"}
+    pts = {}
+    for r in conn.execute(
+            "SELECT p.name, p.object_type, p.instance, p.commandable, c.value, c.value_text, s.priority_array, "
+            "s.relinquish_default FROM points p LEFT JOIN current c ON c.point_id=p.id "
+            "LEFT JOIN command_state s ON s.point_id=p.id WHERE p.present=1"):
+        item: dict[str, Any] = {"object": db.short_id(r["object_type"], r["instance"])}
+        if r["commandable"] or r["object_type"].endswith("-value"):
+            item["value"] = r["value_text"] if r["value_text"] is not None else r["value"]
+        if r["priority_array"] is not None:
+            pa = db.jl(r["priority_array"]) or []
+            item["slots"] = {str(i + 1): v for i, v in enumerate(pa) if v is not None}
+            item["relinquish_default"] = db.jl(r["relinquish_default"])
+        pts[r["name"]] = item
+    return {"identity": identity, "points": pts}
+
+
+@_tool(LOCAL_WRITE)
+async def snapshot_settings(label: str, live: bool = True) -> dict:
+    """Save a named snapshot of the controller: identity (instance, vendor, model, firmware, software) and every
+    point with its object id, current value of writable/value objects, priority slots and relinquish default.
+    Take one before a controller swap, firmware update or program download, then compare_settings after.
+    live=true runs a fresh override sweep first so priority slots and relinquish defaults are current.
+    """
+    label = (label or "").strip()
+    if not re.fullmatch(r"[\w .:-]{1,60}", label):
+        raise ToolError("label: 1-60 letters, digits, spaces, . _ : -")
+    if live:
+        await _command("pa_sweep", timeout=_SLOW_TIMEOUT, pending_msg=_SLOW_PENDING)
+    with closing(_conn()) as conn:
+        data = _snapshot_data(conn)
+        if not data["points"]:
+            raise ToolError("No points stored yet; let the poller run a discovery first.")
+        conn.execute("INSERT INTO settings_snapshots(label, ts, data) VALUES (?,?,?) ON CONFLICT(label) DO UPDATE "
+                     "SET ts=excluded.ts, data=excluded.data", (label, db.now(), db.jd(data)))
+        _audit(conn, "snapshot_settings", obj=label, new_value=f"{len(data['points'])} points", result="ok")
+    return {"label": label, "points": len(data["points"]), "identity": data["identity"]}
+
+
+@_tool(READ)
+async def compare_settings(label: str, live: bool = True) -> dict:
+    """Compare the controller now with a saved snapshot: identity changes (instance, firmware, model),
+    points missing or new, and writable values, priority slots or relinquish defaults that changed.
+    No label lists the saved snapshots.
+    """
+    with closing(_conn()) as conn:
+        if not label:
+            return {"snapshots": [{"label": r["label"], "at": _iso(r["ts"])}
+                                  for r in conn.execute("SELECT label, ts FROM settings_snapshots ORDER BY ts DESC")]}
+        row = conn.execute("SELECT * FROM settings_snapshots WHERE label=?", (label.strip(),)).fetchone()
+    if row is None:
+        raise ToolError(f"No snapshot called {label!r}. Call compare_settings with no label to list them.")
+    warning = None
+    if live:
+        try:
+            await _command("pa_sweep", timeout=_SLOW_TIMEOUT, pending_msg=_SLOW_PENDING)
+        except ToolError as exc:
+            warning = f"Live sweep not done ({exc}); compared with the last stored values."
+    with closing(_conn()) as conn:
+        now = _snapshot_data(conn)
+    out = fieldtools.compare_snapshots(db.jl(row["data"]), now)
+    out["snapshot"] = {"label": row["label"], "taken": _iso(row["ts"])}
+    if warning:
+        out["warning"] = warning
+    return out
 
 
 # ================================================================ reports

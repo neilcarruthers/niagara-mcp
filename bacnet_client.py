@@ -24,6 +24,7 @@ poller holds 47808. Pass --port N to change it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as _dt
 import logging
 import math
@@ -551,7 +552,9 @@ class BacnetClient:
         self.device_instance = found
         return found
 
-    async def discover(self, target: str | None = None, timeout: float = 3.0) -> list[dict]:
+    async def discover(self, target: str | None = None, timeout: float = 3.0,
+                       known: set[tuple[str, int]] | None = None, max_details: int = 1000,
+                       lock: asyncio.Lock | None = None) -> list[dict]:
         """Who-Is (global broadcast, or one address) and a short description of every device that answers.
 
         Used by the setup wizard before any station is configured. Each entry has address,
@@ -560,13 +563,20 @@ class BacnetClient:
         """
         from bacpypes3.pdu import Address
 
-        addr = Address(target) if target else None
+        held = lock if lock is not None else contextlib.nullcontext()
         try:
+            addr = Address(target) if target else None
+        except Exception:
+            raise BacnetError("bad_address", f"{target!r} is not a BACnet address (e.g. 10.0.0.40, 10.0.0.40:47809 "
+                                             "or 2001:5 for MAC 5 on network 2001).") from None
+        try:
+            # not under the lock: the Who-Is itself is one broadcast, and waiting for I-Ams must not stall polling
             iams = await asyncio.wait_for(self._app.who_is(address=addr, timeout=timeout), timeout + 2)
         except BaseException as exc:
             if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                 raise
-            iams = []
+            # a failed Who-Is is not "nobody answered": never let it mark every known device missing
+            raise BacnetError("scan_failed", f"The Who-Is could not be sent: {exc or exc.__class__.__name__}") from None
         out: list[dict] = []
         seen: set[tuple[str, int]] = set()
         for iam in iams or []:
@@ -581,15 +591,21 @@ class BacnetClient:
             seen.add(key)
             entry: dict[str, Any] = {"address": str(src), "device_instance": inst,
                                      "vendor_id": int(getattr(iam, "vendorID", 0) or 0)}
+            if (known and key in known) or max_details <= 0:  # described earlier, or the budget is spent
+                out.append(entry)
+                continue
+            max_details -= 1
             oid = self._oid("device", inst)
             for prop, name in (("object-name", "name"), ("vendor-name", "vendor"), ("model-name", "model"),
                                ("application-software-version", "software")):
                 try:
-                    value = await asyncio.wait_for(self._app.read_property(src, oid, prop), 3)
+                    async with held:
+                        value = await asyncio.wait_for(self._app.read_property(src, oid, prop), 2)
                     entry[name] = str(value)
                 except BaseException as exc:
                     if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                         raise
+            entry.setdefault("name", "")  # described (even if it would not say its name): not retried every scan
             out.append(entry)
         return sorted(out, key=lambda e: (e["address"], e["device_instance"]))
 
@@ -601,14 +617,17 @@ class BacnetClient:
         out: dict[str, Any] = {"device_instance": self.device_instance}
         for prop, key in (("object-name", "name"), ("vendor-name", "vendor"), ("model-name", "model"),
                           ("firmware-revision", "firmware"), ("application-software-version", "software"),
-                          ("protocol-revision", "bacnet_protocol_revision"), ("location", "location")):
+                          ("protocol-revision", "bacnet_protocol_revision"), ("location", "location"),
+                          ("vendor-identifier", "vendor_id"), ("max-apdu-length-accepted", "max_apdu"),
+                          ("segmentation-supported", "segmentation"), ("database-revision", "database_revision")):
             try:
                 raw = await self._call(self._app.read_property(self._addr, oid, prop), f"read {prop}")
             except BacnetError as exc:
                 if exc.kind == "timeout":
                     raise
                 continue
-            out[key] = int(raw) if key == "bacnet_protocol_revision" else str(raw)
+            out[key] = int(raw) if key in ("bacnet_protocol_revision", "vendor_id", "max_apdu", "database_revision") \
+                else str(raw)
         return out
 
     async def object_list_all(self) -> list[tuple[str, int]]:
@@ -751,6 +770,59 @@ class BacnetClient:
         if raw is None or isinstance(raw, str):
             raise BacnetError("not_commandable", "The object has no priority array.")
         return [_slot_value(s) for s in raw]
+
+    async def read_command_states(self, objects: list[tuple[str, int]]) -> dict:
+        """Priority array, relinquish default and out-of-service for many objects (ReadPropertyMultiple).
+
+        {(type, inst): {"priority_array": [16 slots] | None, "relinquish_default": v, "out_of_service": bool|None}}
+        """
+        specs = [(t, i, ["priority-array", "relinquish-default", "out-of-service"]) for t, i in objects]
+        size = max(1, int(self.cfg["poller"]["rpm_batch"]) // 3)
+        data = await self._rpm_batched(specs, "read priority arrays", size=size)
+        out: dict = {}
+        for t, i in objects:
+            p = data.get((t, i), {})
+            pa = p.get("priority-array")
+            rd = p.get("relinquish-default")
+            oos = p.get("out-of-service")
+            slots = None
+            if pa is not None and not isinstance(pa, (BacnetError, str)):
+                try:
+                    slots = [_slot_value(x) for x in pa]
+                except TypeError:
+                    slots = None
+            rdv = None
+            if rd is not None and not isinstance(rd, BacnetError):
+                num, text = _py_value(t, rd)
+                rdv = num if num is not None else text
+            oosv = None
+            if oos is not None and not isinstance(oos, BacnetError):
+                oosv = str(oos).lower() in ("1", "true")
+            out[(t, i)] = {"priority_array": slots, "relinquish_default": rdv, "out_of_service": oosv}
+        return out
+
+    async def read_clock_detail(self) -> dict:
+        """The device's local date/time, UTC offset and DST flag (whatever it answers)."""
+        if self.device_instance is None:
+            await self.identify()
+        props = ["local-date", "local-time", "utc-offset", "daylight-savings-status"]
+        data = await self._rpm_adaptive([("device", int(self.device_instance), props)], "read the device clock")
+        p = data.get(("device", int(self.device_instance)), {})
+        out: dict[str, Any] = {}
+        d, t = p.get("local-date"), p.get("local-time")
+        if d is not None and t is not None and not isinstance(d, BacnetError) and not isinstance(t, BacnetError):
+
+            class _DT:
+                date, time = d, t
+
+            out["stamp"] = _stamp(_DT)
+        uo = p.get("utc-offset")
+        if uo is not None and not isinstance(uo, BacnetError):
+            out["utc_offset_min"] = int(uo)
+        ds = p.get("daylight-savings-status")
+        if ds is not None and not isinstance(ds, BacnetError):
+            out["dst"] = str(ds).lower() in ("1", "true")
+        return out
 
     async def read_name(self, object_type: str, instance: int) -> str:
         raw = await self._call(

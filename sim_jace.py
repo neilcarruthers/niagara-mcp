@@ -339,6 +339,10 @@ async def main() -> None:
     ap.add_argument("--no-histories", action="store_true", help="export no Trend Log objects")
     ap.add_argument("--extras", action="store_true", help="add faults, alarms, a proving fan and schedules")
     ap.add_argument("--generic", action="store_true", help="a plain BACnet VAV controller, not a JACE")
+    ap.add_argument("--vendor-id", type=int, help="BACnet vendor identifier to report (vendor bolt-on tests)")
+    ap.add_argument("--vendor-name", help="vendor-name to report")
+    ap.add_argument("--model", help="model-name to report")
+    ap.add_argument("--firmware", help="firmware-revision and application-software-version to report")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
 
@@ -355,6 +359,14 @@ async def main() -> None:
     else:
         dev.vendorName, dev.modelName = "Tridium (simulated)", "SimJACE"
         dev.applicationSoftwareVersion = dev.firmwareRevision = "4.14.0.162"
+    if args.vendor_id is not None:
+        dev.vendorIdentifier = args.vendor_id
+    if args.vendor_name:
+        dev.vendorName = args.vendor_name
+    if args.model:
+        dev.modelName = args.model
+    if args.firmware:
+        dev.applicationSoftwareVersion = dev.firmwareRevision = args.firmware
     if args.generic:
         points = GENERIC_POINTS
     else:
