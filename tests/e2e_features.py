@@ -117,8 +117,8 @@ async def main() -> int:
     db.init(cv, vav)
     try:
         print("Stations and pollers")
-        check(wait_for(lambda: cj.execute("SELECT COUNT(*) AS n FROM current").fetchone()["n"] >= 51, 60),
-              "jace poller discovered and polled 51 points")
+        check(wait_for(lambda: cj.execute("SELECT COUNT(*) AS n FROM current").fetchone()["n"] >= 56, 60),
+              "jace poller discovered and polled 56 points")
         check(wait_for(lambda: cv.execute("SELECT COUNT(*) AS n FROM current").fetchone()["n"] >= 4, 60),
               "vav poller discovered and polled 4 points, into its own database")
         check(wait_for(lambda: cj.execute("SELECT COUNT(*) AS n FROM schedules").fetchone()["n"] == 3, 30),
@@ -147,7 +147,7 @@ async def main() -> int:
             check(ok and d["count"] == 4 and {p["name"] for p in d["points"]} >= {"VAV3_ZNT", "VAV3_ZNT_SP"},
                   "list_points station=vav reads the VAV controller's database", str(d)[:200])
             ok, d = await call(c, "list_points")
-            check(ok and d["count"] == 51, "without a station the default (jace) is used", str(d)[:100])
+            check(ok and d["count"] == 56, "without a station the default (jace) is used", str(d)[:100])
             ok, d = await call(c, "get_station_health", station="vav")
             check(ok and d["kind"] == "bacnet" and "cpu_pct" not in d and d["poller"]["running"],
                   "plain BACnet controller: health reports communications only", str(d)[:300])
@@ -410,8 +410,34 @@ async def check_energy(c, cj) -> None:
           "the kW point gives a peak and energy", str(kw)[:300])
     check(ok and not meters.get("Main_kW", {}).get("in_totals", True) and meters.get("Main_kWh", {}).get("in_totals"),
           "a kW and kWh pair for one meter is not counted twice", str({k: v.get("in_totals") for k, v in meters.items()}))
+    cool = next((m for m in meters.values() if m.get("name") == "CHW_BTU_TonHr"), {})
+    check(cool.get("commodity") == "thermal" and cool.get("service") == "cooling" and cool.get("total", 0) > 0
+          and cool.get("total_kwh_equiv"), "the chilled-water BTU meter reports cooling energy in kBTU and kWh",
+          str(cool)[:300])
+    check(meters.get("HW_BTU_kBTU", {}).get("service") == "heating" and meters.get("Gas_Meter_m3", {}).get("commodity") == "gas"
+          and meters.get("DCW_Meter_m3", {}).get("commodity") == "water",
+          "heating BTU, gas and domestic water meters are each recognised",
+          str({k: (v.get("commodity"), v.get("service")) for k, v in meters.items()}))
+    bc = (d.get("totals") or {}).get("by_commodity") or {}
+    groups = {(g["commodity"], g.get("service")) for g in (bc.values() if isinstance(bc, dict) else bc)} if ok else set()
+    check({("electricity", None), ("thermal", "cooling"), ("thermal", "heating"), ("gas", None), ("water", None)} <= groups,
+          "totals are kept per commodity", str(groups))
+    check(not any(m.get("name") in ("CHW_BTU_Tons",) and m.get("in_totals") for m in d.get("meters", [])),
+          "the tons rate is not counted on top of the ton-hour counter")
+    ok, d = await call(c, "energy_summary", since="-3d", commodity="cooling")
+    check(ok and d.get("meters") and all(m.get("service") == "cooling" for m in d["meters"]), "commodity filter", str(d)[:200])
+    import energy
+    from zoneinfo import ZoneInfo
+
+    us = energy.summary(cj, {"units": "us", "currency": "USD", "rate_per_ccf_gas": 1.25}, time.time() - 3 * 86400,
+                        time.time(), ZoneInfo("America/Edmonton"))
+    um = {m["name"]: m for m in us["meters"]}
+    check(um.get("Gas_Meter_m3", {}).get("unit") == "CCF" and um.get("DCW_Meter_m3", {}).get("unit") == "US gal"
+          and um.get("CHW_BTU_TonHr", {}).get("total_ton_hours") and "USD" in energy.summarize(us),
+          "US units: gas in CCF, water in US gallons, cooling in ton-hours, costs in USD",
+          str({k: v.get("unit") for k, v in um.items()}))
     ok, d = await call(c, "energy_summary", station="vav")
-    check(ok and not d.get("meters") and "No electricity meters" in d.get("note", ""), "a station with no meters says so", str(d)[:200])
+    check(ok and not d.get("meters") and "No utility meters" in d.get("note", ""), "a station with no meters says so", str(d)[:200])
     ok, d = await call(c, "building_report", days=1, save=False)
     check(ok and "## Energy" in d["markdown"], "the building report includes energy")
 

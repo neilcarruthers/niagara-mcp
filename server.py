@@ -2136,13 +2136,17 @@ def cx_report(plan_id: int, save: bool = True) -> dict:
 
 # ================================================================= energy
 @_tool(READ)
-def energy_summary(since: str = "-7d", end: str = "now", meter: str = "") -> dict:
-    """Electricity use from the station's meters: kWh per day, peak kW and when, baseload, and how much
-    was used outside occupied hours (and the cost, if energy.rate_per_kwh is set in config.yaml).
+def energy_summary(since: str = "-7d", end: str = "now", meter: str = "", commodity: str = "") -> dict:
+    """Utility use from the station's meters: electricity (kWh, kW), thermal energy from BTU meters
+    (heating and cooling, in kBTU with kWh and GJ equivalents; tons and ton-hours handled), natural
+    gas (m³ or therms), domestic water (m³) and steam (kg).
 
-    Uses kWh counters, kW demand points and the station's own meter histories. Occupied hours are
-    under energy in config.yaml (default Mon-Fri 07:00-18:00, site time). meter: a meter name or
-    equip id to look at one. With both a kW and a kWh point for the same meter, totals use the kWh.
+    For each meter: use per day, peak rate and when, baseload, how much was used outside occupied
+    hours, data coverage, and cost where a rate is set under energy in config.yaml. Totals are per
+    commodity, never added across commodities. Counters, rate points and the station's own meter
+    histories are all used; with a rate and a counter for the same meter, totals use the counter.
+    commodity: electricity, thermal, heating, cooling, gas, water or steam. meter: one meter's name
+    or equip id. Occupied hours are under energy in config.yaml (default Mon-Fri 07:00-18:00).
     """
     import energy
 
@@ -2152,10 +2156,11 @@ def energy_summary(since: str = "-7d", end: str = "now", meter: str = "") -> dic
         raise ToolError("end must be after since.")
     with closing(_conn()) as conn:
         result = energy.summary(conn, dict(CFG["energy"]), start_ts, end_ts, _tz() or CFG["site"]["tz"],
-                                meter=meter or None)
+                                meter=meter or None, commodity=commodity or None)
     if not result.get("meters"):
-        result["note"] = ("No electricity meters were found: no exported points in kW or kWh, and no station "
-                          "history named like a kWh meter. Export the meter's points, or tag them elec + energy/power.")
+        result["note"] = ("No utility meters were found: no exported points in energy, demand, volume or flow units "
+                          "(kWh, kW, kBTU, tons, ton-hours, m³, gallons, therms, lb), and no station history named "
+                          "like a meter. Export the meter points with their units, or name/tag them clearly.")
     return result
 
 

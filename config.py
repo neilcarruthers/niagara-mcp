@@ -144,7 +144,21 @@ DEFAULTS: dict[str, Any] = {
         "occupied_start": "07:00",
         "occupied_end": "18:00",
         "rate_per_kwh": None,  # e.g. 0.11 for an estimated cost
-        "currency": "CAD",
+        "rate_per_kbtu": None,  # thermal, both services (heating/cooling below override it)
+        "rate_per_kbtu_heating": None,
+        "rate_per_kbtu_cooling": None,
+        "rate_per_m3_gas": None,
+        "rate_per_therm": None,
+        "rate_per_m3_water": None,
+        "rate_per_kg_steam": None,
+        "gas_kbtu_per_m3": None,  # heat content, to relate therms and m³ (about 36.6 for natural gas)
+        # "metric" (m³, kg) or "us" (CCF, US gallons, lb, tons). Thermal is kBTU in both.
+        "units": "metric",
+        # US-unit rates, used when units is "us" (the metric rates above are converted if these are unset)
+        "rate_per_ccf_gas": None,
+        "rate_per_kgal_water": None,  # per 1000 US gallons
+        "rate_per_klb_steam": None,  # per 1000 lb
+        "currency": "CAD",  # any currency code, e.g. USD
         "baseload_percentile": 10,
     },
     # BACnet Schedule objects in the export table.
@@ -424,6 +438,12 @@ def validate(cfg: Config) -> None:
         raise ConfigError(f"{_where(cfg)}bacnet.jace_address (or device_address) is required")
     if cfg.kind not in STATION_KINDS:
         raise ConfigError(f"{_where(cfg)}kind must be one of {', '.join(STATION_KINDS)} (got {cfg.kind!r})")
+    units = str((cfg.data.get("energy") or {}).get("units") or "metric").lower()
+    if units not in ("metric", "us"):
+        raise ConfigError(f"{_where(cfg)}energy.units must be metric or us (got {units!r})")
+    cur = str((cfg.data.get("energy") or {}).get("currency") or "CAD")
+    if not re.fullmatch(r"[A-Za-z]{3}", cur):
+        raise ConfigError(f"{_where(cfg)}energy.currency must be a three-letter currency code such as CAD or USD")
     sched = cfg.data["writes"].get("schedules") or {}
     if not isinstance(sched, dict):
         raise ConfigError(f"{_where(cfg)}writes.schedules must be a mapping of schedule name -> options")

@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0 (2026-12)
+
+- **Energy for every utility.** `energy_summary` and the building report now cover:
+  - electricity
+  - thermal energy from BTU meters, heating and cooling separately (kBTU/MBH, tons and ton-hours, with kWh and GJ equivalents)
+  - natural gas (m³ or therms)
+  - domestic water (m³)
+  - steam (kg)
+- Each commodity has its own optional rate, and totals are never added across commodities.
+- A new `commodity` filter on `energy_summary` (electricity, thermal, heating, cooling, gas, water, steam).
+- Meters are detected by units first, then tags and names. BTU-meter temperatures, loop flow and air flow are excluded.
+- The simulator gains a chilled-water BTU meter, a heating BTU meter, and gas and domestic water meters.
+- **US units:** `energy.units: us` reports gas in CCF and CFH, water in US gallons and gpm, steam in lb, and cooling also in tons and ton-hours.
+  - US rates: `rate_per_ccf_gas`, `rate_per_kgal_water`, `rate_per_klb_steam`; unset ones are converted from the metric rates.
+  - `energy.currency` accepts any three-letter code (CAD default, USD) and is validated.
+
 ## 1.2.0 (2026-12)
 
 Tested against simulated controllers only.

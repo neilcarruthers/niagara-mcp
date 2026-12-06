@@ -127,6 +127,21 @@ check(raises(lambda: config.load_stations(write("""
     writes: {priority: 5}
 """)), "Priorities 1-7"), "the priority floor still holds")
 
+us = config.load_config(write("""
+    bacnet: {jace_address: 10.0.0.1}
+    energy: {units: us, currency: USD, rate_per_ccf_gas: 1.2}
+"""))
+check(us["energy"]["units"] == "us" and us["energy"]["currency"] == "USD" and us["energy"]["rate_per_kwh"] is None,
+      "US units and USD currency are accepted, other energy defaults kept")
+check(raises(lambda: config.load_config(write("""
+    bacnet: {jace_address: 10.0.0.1}
+    energy: {units: imperial}
+""")), "metric or us"), "an unknown unit system is refused")
+check(raises(lambda: config.load_config(write("""
+    bacnet: {jace_address: 10.0.0.1}
+    energy: {currency: dollars}
+""")), "three-letter"), "a currency that is not a three-letter code is refused")
+
 print("Schedules: parsing")
 check(sched.parse_day("Mon") == 0 and sched.parse_day("sunday") == 6 and sched.parse_day(2) == 2, "day names and numbers")
 check([sched.parse_time(x) for x in ("7:00", "0730", "5 pm", "12:15 am", "18:00:30")] ==
