@@ -15,6 +15,8 @@ logs/
 *.db-shm
 audit.log
 audit.*.log
+reports/
+ontology/
 .env
 *.env
 
