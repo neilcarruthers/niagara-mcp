@@ -68,6 +68,13 @@ DEFAULTS: dict[str, Any] = {
     "rate_per_kg_steam": None,
     # heating value of the gas, to show therms as approximate m³ and m³ as approximate therms (None = don't)
     "gas_kbtu_per_m3": None,
+    # output units: "metric" (m³, kg) or "us" (gas in CCF / CFH, water in US gal / gpm, steam in lb / lb/h,
+    # cooling also in ton-hours / tons). Calculations are the same; only the reported units change.
+    "units": "metric",
+    # prices in US units, used in "us" mode when set (else the metric rate is converted)
+    "rate_per_ccf_gas": None,
+    "rate_per_kgal_water": None,
+    "rate_per_klb_steam": None,
 }
 
 COMMODITIES = ("electricity", "thermal", "gas", "water", "steam")
@@ -194,7 +201,34 @@ def markers(tags: dict[str, Any]) -> set[str]:
 def _settings(settings: dict | None) -> dict:
     merged = dict(DEFAULTS)
     merged.update({k: v for k, v in (settings or {}).items() if v is not None})
+    merged["currency"] = str(merged["currency"]).strip().upper()
     return merged
+
+
+def _us(s: dict) -> bool:
+    return str(s.get("units") or "metric").strip().lower() == "us"
+
+
+# "us" output units: commodity -> (unit, rate unit, units per metric unit, rate units per metric unit per hour).
+# Water rates are per minute (gpm); everything else stays per hour.
+US_UNITS: dict[str, tuple[str, str, float, float]] = {
+    "gas": ("CCF", "CFH", 1 / (M3_PER_FT3 * 100), 1 / M3_PER_FT3),
+    "water": ("US gal", "gpm (US gal/min)", 1 / M3_PER_USGAL, 1 / M3_PER_USGAL / 60),
+    "steam": ("lb", "lb/h", 1 / KG_PER_LB, 1 / KG_PER_LB),
+}
+# US price keys: commodity -> (key, output units the price is per, metric fallback key)
+US_RATES = {"gas": ("rate_per_ccf_gas", 1.0, "rate_per_m3_gas"), "water": ("rate_per_kgal_water", 1000.0, "rate_per_m3_water"),
+            "steam": ("rate_per_klb_steam", 1000.0, "rate_per_kg_steam")}
+
+
+def _output_meter(meter: dict, s: dict) -> dict:
+    """The meter as summary() reports it: in "us" mode gas / water / steam are rescaled to US units.
+    The series is scaled to the output counter unit (rates to that unit per hour); rate_k turns a per-hour
+    figure into the output rate unit (1/60 for gpm)."""
+    if not _us(s) or meter["commodity"] not in US_UNITS or meter["unit"] == "therms":
+        return meter
+    unit, rate_unit, fc, fr = US_UNITS[meter["commodity"]]
+    return {**meter, "unit": unit, "rate_unit": rate_unit, "scale": meter["scale"] * fc, "rate_k": fr / fc, "metric_k": 1 / fc}
 
 
 def _words(text: str) -> tuple[set[str], set[str]]:
@@ -405,12 +439,27 @@ GROUP_LABEL = {"electricity": "Electricity", "thermal_heating": "Heating (therma
 
 def _rate_key(s: dict, meter: dict) -> str | None:
     """The settings key that prices this meter's unit, or None."""
+    price = _price(s, meter)
+    return None if price is None else price[0]
+
+
+def _price(s: dict, meter: dict) -> tuple[str, float, float, str | None] | None:
+    """(key shown, rate as shown, rate per output unit, metric key it was converted from) or None."""
     g = _group_key(meter)
+    if _us(s) and meter["commodity"] in US_UNITS and meter["unit"] != "therms":  # US output units
+        key, per, metric = US_RATES[meter["commodity"]]
+        if s.get(key) is not None:
+            return key, float(s[key]), float(s[key]) / per, None
+        if s.get(metric) is not None:
+            per_unit = float(s[metric]) / US_UNITS[meter["commodity"]][2]
+            return key, round(per_unit * per, 6), per_unit, metric
+        return None
     keys = {"electricity": ["rate_per_kwh"], "thermal_heating": ["rate_per_kbtu_heating", "rate_per_kbtu"],
             "thermal_cooling": ["rate_per_kbtu_cooling", "rate_per_kbtu"], "thermal": ["rate_per_kbtu"],
             "gas": ["rate_per_m3_gas"], "gas_therms": ["rate_per_therm"], "water": ["rate_per_m3_water"],
             "steam": ["rate_per_kg_steam"]}[g]
-    return next((k for k in keys if s.get(k) is not None), None)
+    key = next((k for k in keys if s.get(k) is not None), None)
+    return None if key is None else (key, float(s[key]), float(s[key]), None)
 
 
 def _cost(s: dict, key: str | None, total: float, after: float) -> dict | None:
@@ -418,6 +467,17 @@ def _cost(s: dict, key: str | None, total: float, after: float) -> dict | None:
         return None
     rate = float(s[key])
     return {"currency": s["currency"], key: rate, "total": round(total * rate, 2), "after_hours": round(after * rate, 2)}
+
+
+def _meter_cost(s: dict, meter: dict, total: float, after: float) -> dict | None:
+    price = _price(s, meter)
+    if price is None:
+        return None
+    key, shown, per_unit, source = price
+    cost = {"currency": s["currency"], key: shown, "total": round(total * per_unit, 2), "after_hours": round(after * per_unit, 2)}
+    if source:
+        cost["converted_from"] = source
+    return cost
 
 
 # --------------------------------------------------------------- calendar
@@ -580,7 +640,7 @@ def _counter_segments(rows: list[tuple[float, float]], s: dict, meter: dict, tz,
                      f"to be a fresh count (first {when(bad_resets[0])}); those intervals were left out.")
     if spikes:
         notes.append(f"Ignored {len(spikes)} counter jump{'s' if len(spikes) != 1 else ''} of more than "
-                     f"{factor:g}x the typical {typical} of {median:.1f} {rate_unit} (first {when(spikes[0][0])}, "
+                     f"{factor:g}x the typical {typical} of {median * meter.get('rate_k', 1.0):.1f} {rate_unit} (first {when(spikes[0][0])}, "
                      f"{spikes[0][1]:,.1f} {unit}); likely a meter glitch or replacement.")
     return out
 
@@ -611,6 +671,7 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
                 "peak_ts": None, "peak_at": None, "baseload_rate": None, "cost": None, "data_coverage_pct": 0.0,
                 "days": [], "notes": notes})
     elec = meter["commodity"] == "electricity"
+    rk = meter.get("rate_k", 1.0)
     if meter.get("assumed"):
         notes.append(f"No units are configured on this {'point' if meter['source'] == 'point' else 'history'}; "
                      f"assumed {meter['units']}.")
@@ -710,16 +771,17 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
             days[i]["peak"], days[i]["peak_ts"] = v, t
     if peaks:
         pt, pk = max(peaks, key=lambda x: (x[1], -x[0]))
-        out.update(peak_rate=_r(pk), peak_ts=pt, peak_at=db.iso(pt, tz))
-    out["baseload_rate"] = _r(_percentile([v for _, v in hourly], s["baseload_percentile"]))
+        out.update(peak_rate=_r(pk * rk), peak_ts=pt, peak_at=db.iso(pt, tz))
+    base = _percentile([v for _, v in hourly], s["baseload_percentile"])
+    out["baseload_rate"] = _r(None if base is None else base * rk)
 
     after = total - occupied
     out.update(total=_r(total), occupied=_r(occupied), after_hours=_r(after),
                after_hours_pct=_r(after / total * 100.0, 1) if total > 0 else None,
-               cost=_cost(s, _rate_key(s, meter), total, after))
+               cost=_meter_cost(s, meter, total, after))
     for (d, d0, d1, _), x in zip(cal.days, days, strict=True):
         day = {"date": d.isoformat(), "total": _r(x["amt"]), "occupied": _r(x["occ"]), "after_hours": _r(x["amt"] - x["occ"]),
-               "peak_rate": _r(x["peak"]), "peak_at": db.iso(x["peak_ts"], tz) if x["peak_ts"] is not None else None,
+               "peak_rate": _r(None if x["peak"] is None else x["peak"] * rk), "peak_at": db.iso(x["peak_ts"], tz) if x["peak_ts"] is not None else None,
                "coverage_pct": _r(x["cov"] / (min(d1, end) - max(d0, start)) * 100.0, 1),
                "partial": d0 < start or d1 > end}
         if elec:
@@ -729,13 +791,21 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
         out.update(total_kwh=out["total"], occupied_kwh=out["occupied"], after_hours_kwh=out["after_hours"],
                    peak_kw=out["peak_rate"], baseload_kw=out["baseload_rate"])
     if meter["commodity"] == "thermal":
-        out.update(total_kwh_equiv=_r(total / KBTU_PER_KWH), total_gj=_r(total / KBTU_PER_GJ))
+        if _us(s):
+            out["total_kwh_equiv"] = _r(total / KBTU_PER_KWH)
+            if meter["service"] == "cooling":
+                out.update(total_ton_hours=_r(total / 12.0), peak_tons=_r(None if out["peak_rate"] is None else pk / 12.0),
+                           baseload_tons=_r(None if base is None else base / 12.0))
+        else:
+            out.update(total_kwh_equiv=_r(total / KBTU_PER_KWH), total_gj=_r(total / KBTU_PER_GJ))
     hv = s.get("gas_kbtu_per_m3")
     if meter["commodity"] == "gas" and hv:
-        if meter["unit"] == "therms":
+        if meter["unit"] == "therms" and _us(s):
+            out["approx_ccf"] = _r(total * KBTU_PER_THERM / float(hv) * US_UNITS["gas"][2])
+        elif meter["unit"] == "therms":
             out["approx_m3"] = _r(total * KBTU_PER_THERM / float(hv))
         else:
-            out["approx_therms"] = _r(total * float(hv) / KBTU_PER_THERM)
+            out["approx_therms"] = _r(total * meter.get("metric_k", 1.0) * float(hv) / KBTU_PER_THERM)
 
     # gaps
     gaps = _gaps(clipped, start, end)
@@ -814,7 +884,11 @@ def summary(conn: sqlite3.Connection, settings: dict, start_ts: float, end_ts: f
     elif not meters and not commodity:
         notes.append("No utility meters found: no kW / kWh, BTU, gas, water or steam points and no station history named "
                      "like a meter.")
-    result["meters"] = [_meter_summary(conn, m, s, cal, start, end) for m in meters]
+    if _us(s):
+        result["window"]["units"] = "us"
+    elif str(s.get("units") or "metric").strip().lower() != "metric":
+        notes.append(f"Unknown units {s['units']!r}; showing metric. Use \"metric\" or \"us\".")
+    result["meters"] = [_meter_summary(conn, _output_meter(m, s), s, cal, start, end) for m in meters]
     result["totals"] = _totals(result["meters"], s, notes)
     return result
 
@@ -850,11 +924,13 @@ def _totals(meters: list[dict], s: dict, notes: list[str]) -> dict | None:
     if not counted:
         return None
     hv = s.get("gas_kbtu_per_m3")
+    us = _us(s)
+    gas_unit = US_UNITS["gas"][0] if us else "m³"
     groups: dict[str, list[tuple[dict, float]]] = {}
     for m in counted:
         g = _group_key(m)
-        if g == "gas_therms" and hv:
-            groups.setdefault("gas", []).append((m, KBTU_PER_THERM / float(hv)))  # therms -> approximate m³
+        if g == "gas_therms" and hv:  # therms -> approximate m³ (or CCF)
+            groups.setdefault("gas", []).append((m, KBTU_PER_THERM / float(hv) * (US_UNITS["gas"][2] if us else 1.0)))
         else:
             groups.setdefault(g, []).append((m, 1.0))
     by: dict[str, dict] = {}
@@ -866,27 +942,33 @@ def _totals(meters: list[dict], s: dict, notes: list[str]) -> dict | None:
         total = sum(m["total"] * f for m, f in members)
         after = sum(m["after_hours"] * f for m, f in members)
         # the group's cost is the sum of its meters' costs, so the report adds up to the cent
-        keys = {_rate_key(s, m) for m, _ in members}
+        prices = [_price(s, m) for m, _ in members]
+        keys = {p[0] if p else None for p in prices}
         cost = None
         if None not in keys and all(m.get("cost") for m, _ in members):
             cost = {"currency": s["currency"]}
-            if len(keys) == 1:
-                k = next(iter(keys))
-                cost[k] = float(s[k])
+            if len(keys) == 1 and len({p[1] for p in prices}) == 1:
+                cost[prices[0][0]] = prices[0][1]
+                if prices[0][3]:
+                    cost["converted_from"] = prices[0][3]
             cost.update(total=round(sum(m["cost"]["total"] for m, _ in members), 2),
                         after_hours=round(sum(m["cost"]["after_hours"] for m, _ in members), 2))
         elif len(keys) == 1 and None not in keys:  # legacy-shaped meter dicts carry no cost of their own
             cost = _cost(s, keys.pop(), total, after)
-        unit = "m³" if g == "gas" else first["unit"]
+        unit = gas_unit if g == "gas" else first["unit"]
         grp = {"commodity": first["commodity"], "service": first["service"] if first["commodity"] == "thermal" else None,
                "unit": unit, "total": _r(total), "occupied": _r(total - after), "after_hours": _r(after),
                "after_hours_pct": _r(after / total * 100.0, 1) if total > 0 else None, "cost": cost,
                "meters": [m["name"] for m, _ in members]}
-        if first["commodity"] == "thermal":
+        if first["commodity"] == "thermal" and us:
+            grp["kwh_equiv"] = _r(total / KBTU_PER_KWH)
+            if g == "thermal_cooling":
+                grp["ton_hours"] = _r(total / 12.0)
+        elif first["commodity"] == "thermal":
             grp.update(kwh_equiv=_r(total / KBTU_PER_KWH), gj=_r(total / KBTU_PER_GJ))
         if any(f != 1.0 for _, f in members):
             grp["approximate"] = True
-            notes.append(f"Gas metered in therms is added to the m³ total at {float(hv):g} kBTU per m³ (approximate).")
+            notes.append(f"Gas metered in therms is added to the {gas_unit} total at {float(hv):g} kBTU per m³ (approximate).")
         by[g] = grp
         if len(members) > 1:
             label = "The totals" if g == "electricity" else f"The {GROUP_LABEL[g].lower()} totals"
@@ -903,25 +985,39 @@ def _totals(meters: list[dict], s: dict, notes: list[str]) -> dict | None:
 # ---------------------------------------------------------------- summary
 def _num(x: float, unit: str) -> str:
     """Small volumes (water in m³) need two decimals to mean anything."""
-    return f"{x:,.2f}" if abs(x) < 100 and unit.split("/")[0] in ("m³", "therms") else f"{x:,.1f}"
+    return f"{x:,.2f}" if abs(x) < 100 and unit.split("/")[0] in ("m³", "therms", "CCF") else f"{x:,.1f}"
 
 
 def _qty(x: float | None, unit: str) -> str:
-    return "-" if x is None else f"{_num(x, unit)} {unit}"
+    if x is None:
+        return "-"
+    if unit == "US gal" and abs(x) >= 100_000:
+        return f"{x / 1000:,.1f} kgal"
+    return f"{_num(x, unit)} {unit}"
 
 
 def _money(cost: dict | None, key: str = "total") -> str:
     if not cost:
         return "-"
-    return f"${cost[key]:,.2f} {cost['currency']}"
+    cur = str(cost["currency"])
+    return f"${cost[key]:,.2f} {cur}" if cur in ("CAD", "USD") else f"{cost[key]:,.2f} {cur}"
 
 
 def _extra(m: dict) -> str:
     """Other views of a total: kWh-equivalent and GJ for thermal, approximate m³ / therms for gas."""
+    th = m.get("total_ton_hours", m.get("ton_hours"))
+    if th is not None:
+        return f" ({th:,.1f} ton-hours, {m.get('total_kwh_equiv', m.get('kwh_equiv')):,.1f} kWh eq)"
+    if m.get("total_kwh_equiv") is not None and m.get("total_gj") is None:
+        return f" ({m['total_kwh_equiv']:,.1f} kWh eq)"
+    if m.get("kwh_equiv") is not None and m.get("gj") is None:
+        return f" ({m['kwh_equiv']:,.1f} kWh eq)"
     if m.get("total_kwh_equiv") is not None:
         return f" ({m['total_kwh_equiv']:,.1f} kWh eq, {m['total_gj']:,.2f} GJ)"
     if m.get("kwh_equiv") is not None:
         return f" ({m['kwh_equiv']:,.1f} kWh eq, {m['gj']:,.2f} GJ)"
+    if m.get("approx_ccf") is not None:
+        return f" (about {m['approx_ccf']:,.1f} CCF)"
     if m.get("approx_m3") is not None:
         return f" (about {m['approx_m3']:,.1f} m³)"
     if m.get("approx_therms") is not None:
@@ -994,14 +1090,15 @@ def _meter_md(m: dict, lines: list[str], short: bool, flow: bool) -> None:
               f"| {_qty(total, unit)}{_extra(m)} | {_qty(after, unit)}{pct} | {peak} | {base} | {_money(m['cost'])} | "
               f"{m['data_coverage_pct']:g}% |", ""]
     if short and m["days"]:
-        lines += [f"| Day | {unit} | Occupied | After hours | Peak {rate_unit} |", "|---|---|---|---|---|"]
+        div, day_unit = (1000.0, "kgal") if unit == "US gal" and abs(total) >= 100_000 else (1.0, unit)
+        lines += [f"| Day | {day_unit} | Occupied | After hours | Peak {rate_unit} |", "|---|---|---|---|---|"]
         for d in m["days"]:
             day = datetime.fromisoformat(d["date"]).strftime("%a %b %d") + (" (part)" if d["partial"] else "")
             pv = d.get("peak_rate", d.get("peak_kw"))
             pk = "-" if pv is None else _num(pv, rate_unit)
             tv, ov = d.get("total", d.get("kwh")), d.get("occupied", d.get("occupied_kwh"))
             av = d.get("after_hours", d.get("after_hours_kwh"))
-            lines.append(f"| {day} | {_num(tv, unit)} | {_num(ov, unit)} | {_num(av, unit)} | {pk} |")
+            lines.append(f"| {day} | {_num(tv / div, day_unit)} | {_num(ov / div, day_unit)} | {_num(av / div, day_unit)} | {pk} |")
         lines.append("")
     lines += [f"- {n}" for n in m["notes"]]
     if m["notes"]:

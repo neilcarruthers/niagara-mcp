@@ -279,7 +279,16 @@ For each meter it gives:
 - how much was used outside occupied hours
 - data coverage
 
-It also gives a cost wherever a rate is set (`rate_per_kwh`, `rate_per_kbtu_heating` / `_cooling`, `rate_per_m3_gas`, `rate_per_therm`, `rate_per_m3_water`, `rate_per_kg_steam`). Totals are kept per commodity and never added across commodities. A BTU meter's supply and return temperatures and loop flow are not treated as meters, and neither is HVAC loop or air flow. Occupied hours are under `energy` in `config.yaml` (default Mon–Fri 07:00–18:00, site time).
+It also gives a cost wherever a rate is set (`rate_per_kwh`, `rate_per_kbtu_heating` / `_cooling`, `rate_per_m3_gas`, `rate_per_therm`, `rate_per_m3_water`, `rate_per_kg_steam`).
+
+**US units and currency.** Set `energy.units: us` to report in American units:
+
+- gas in CCF (rates in CFH)
+- water in US gallons (rates in gpm)
+- steam in lb
+- cooling also in tons and ton-hours
+
+Thermal stays in kBTU, and electricity is unchanged. The US rates are `rate_per_ccf_gas`, `rate_per_kgal_water` (per 1000 gal) and `rate_per_klb_steam` (per 1000 lb). If those are unset, the metric rates are converted. `energy.currency` takes any three-letter code: CAD by default, or USD. Totals are kept per commodity and never added across commodities. A BTU meter's supply and return temperatures and loop flow are not treated as meters, and neither is HVAC loop or air flow. Occupied hours are under `energy` in `config.yaml` (default Mon–Fri 07:00–18:00, site time).
 
 - **Counter resets and glitches:** a counter that resets is handled. An impossible jump is dropped, with a note.
 - **Gaps:** a value is trusted for at most an hour, so outages are not counted as use.
