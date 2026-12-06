@@ -31,6 +31,7 @@ jobs:
           python tests/test_stations_schedules.py
           python tests/test_fdd.py
           python tests/test_cx.py
+          python tests/test_energy.py
           python tests/test_s223.py
 
   simulator:
