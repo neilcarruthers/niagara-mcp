@@ -33,6 +33,7 @@ jobs:
           python tests/test_cx.py
           python tests/test_energy.py
           python tests/test_s223.py
+          python tests/test_setup_tools.py
 
   simulator:
     runs-on: ubuntu-latest
@@ -50,6 +51,9 @@ jobs:
       - name: Multi-station features (alarms, schedules, faults, commissioning, reports)
         run: python tests/e2e_features.py
         timeout-minutes: 10
+      - name: Setup wizard and doctor against the simulated JACE
+        run: python tests/test_setup_tools.py --sim
+        timeout-minutes: 5
 
   s223-validation:
     runs-on: ubuntu-latest
