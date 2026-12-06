@@ -551,6 +551,48 @@ class BacnetClient:
         self.device_instance = found
         return found
 
+    async def discover(self, target: str | None = None, timeout: float = 3.0) -> list[dict]:
+        """Who-Is (global broadcast, or one address) and a short description of every device that answers.
+
+        Used by the setup wizard before any station is configured. Each entry has address,
+        device_instance, vendor_id and, where the device answers the reads, name, vendor,
+        model and software version.
+        """
+        from bacpypes3.pdu import Address
+
+        addr = Address(target) if target else None
+        try:
+            iams = await asyncio.wait_for(self._app.who_is(address=addr, timeout=timeout), timeout + 2)
+        except BaseException as exc:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
+                raise
+            iams = []
+        out: list[dict] = []
+        seen: set[tuple[str, int]] = set()
+        for iam in iams or []:
+            try:
+                inst = int(iam.iAmDeviceIdentifier[1])
+                src = iam.pduSource
+            except Exception:  # pragma: no cover - malformed I-Am
+                continue
+            key = (str(src), inst)
+            if key in seen:
+                continue
+            seen.add(key)
+            entry: dict[str, Any] = {"address": str(src), "device_instance": inst,
+                                     "vendor_id": int(getattr(iam, "vendorID", 0) or 0)}
+            oid = self._oid("device", inst)
+            for prop, name in (("object-name", "name"), ("vendor-name", "vendor"), ("model-name", "model"),
+                               ("application-software-version", "software")):
+                try:
+                    value = await asyncio.wait_for(self._app.read_property(src, oid, prop), 3)
+                    entry[name] = str(value)
+                except BaseException as exc:
+                    if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
+                        raise
+            out.append(entry)
+        return sorted(out, key=lambda e: (e["address"], e["device_instance"]))
+
     async def read_device_info(self) -> dict:
         """Vendor, model, firmware and software version from the device object (best effort)."""
         if self.device_instance is None:

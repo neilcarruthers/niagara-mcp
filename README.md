@@ -1,6 +1,6 @@
 # niagara-mcp
 
-A local [Model Context Protocol](https://modelcontextprotocol.io) server that lets Claude Desktop work with Niagara 4 JACEs and other BACnet/IP controllers. Claude can:
+A local [Model Context Protocol](https://modelcontextprotocol.io) server that lets Claude Desktop (or any other MCP client, see [Other AI clients](#other-ai-clients)) work with Niagara 4 JACEs and other BACnet/IP controllers. Claude can:
 
 - read points, check station health and pull history
 - track alarms
@@ -15,7 +15,7 @@ One setup can cover several stations.
 
 > **Safety first.** This tool can command live building equipment. Writes are limited to an allowlist, priority 8 or lower, and a two-step confirm, but you are responsible for what it is pointed at. Try it on the simulator and a bench JACE before any occupied building. See [SECURITY.md](SECURITY.md).
 
-**Requirements:** Python 3.11+ (tested on 3.13 and 3.14), Claude Desktop, and a Niagara 4 station with BACnet/IP export enabled. The helper scripts are written for Windows; `setup.sh` covers Linux and macOS.
+**Requirements:** Python 3.11+ (tested on 3.13 and 3.14), Claude Desktop or another MCP client, and a Niagara 4 station with BACnet/IP export enabled. The helper scripts are written for Windows; `setup.sh` covers Linux and macOS.
 
 ```
 Claude Desktop ──stdio──> server.py ──reads──> data\bas.db <──writes── poller.py ──BACnet/IP──> JACE
@@ -42,12 +42,22 @@ Clone or download this repo to a folder with no spaces in its path (the examples
 git clone https://github.com/neilcarruthers/niagara-mcp.git C:\niagara-mcp
 ```
 
-- **Windows:** double-click `setup.bat`. It creates `.venv`, installs the pinned packages, creates `config.yaml` and runs the offline checks. It uses `C:\Python314\python.exe` if present; pass `-Python <path>` to `setup.ps1` to choose another.
+- **Windows:** double-click `setup.bat`. It creates `.venv`, installs the pinned packages and runs the offline checks. It uses `C:\Python314\python.exe` if present; pass `-Python <path>` to `setup.ps1` to choose another.
 - **Linux / macOS:** `./setup.sh` does the same. Use `.venv/bin/python` wherever this README says `.venv\Scripts\python.exe`.
 
-**3. Configure**
+**3. Configure (the wizard does this)**
 
-Open `config.yaml` and set the values marked `CHANGE ME`: `site` (id, name and the station's time zone), `jace_address` and `jace_device_instance`. Leave `local_ip: auto` unless the laptop has more than one route to the JACE. `config.yaml` is git-ignored, so your site details stay local.
+The first time, setup goes straight on to the wizard (`niagara_setup.py init`). It:
+
+- picks this computer's address on the station network (asks if there is more than one),
+- searches the network for BACnet devices and marks the ones that look like a JACE,
+- asks which one is the station, the site name and time zone, and metric or US units with the currency,
+- writes `config.yaml` from the example, keeping its comments, with a local device instance that no device on the network already uses,
+- offers to add the server to Claude Desktop (step 7), then runs `doctor`.
+
+A JACE on another subnet does not hear the network-wide search; type its IP address when asked. If YABE, Workbench's BACnet tools or a running poller holds UDP 47808, close it for the search or type the address. Run the wizard again any time with `.venv\Scripts\python.exe niagara_setup.py init` (it keeps a backup of the old file). To set things by hand instead, copy `config.example.yaml` to `config.yaml` and fill in the values marked `CHANGE ME`. `config.yaml` is git-ignored, so your site details stay local.
+
+**Check the whole setup with `doctor.bat`** (or `niagara_setup.py doctor`). It checks Python and the packages, the config, the time zone, the poller's heartbeat, the UDP port, the route to the station, whether the station answers with the right instance, how many points it exports, whether the allowlisted and health points exist, and whether Claude Desktop (and Codex / ChatGPT desktop) has the server registered. Each problem comes with the fix. `--offline` skips the network, `--station NAME` checks one station.
 
 **4. Prove the station side.** The command line uses local port 47810, so it can run while YABE or the poller holds 47808. Double-click `terminal.bat` for a command window that is already in this folder with the right Python.
 
@@ -77,20 +87,15 @@ npx @modelcontextprotocol/inspector C:\niagara-mcp\.venv\Scripts\python.exe C:\n
 
 **7. Register with Claude Desktop**
 
-Settings → Developer → Edit Config, then add the block from `claude_desktop_config.example.json`, changing both paths to where you put the repo. The file is `%APPDATA%\Claude\claude_desktop_config.json` on Windows and `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS. Quit Claude Desktop fully (system tray → Quit) and reopen it. Leave `confirm_override` and `release_override` on "ask every time".
+The wizard offers this. To do it on its own:
 
-On macOS or Linux the entry looks like this:
-
-```json
-{
-  "mcpServers": {
-    "niagara-bacnet": {
-      "command": "/path/to/niagara-mcp/.venv/bin/python",
-      "args": ["/path/to/niagara-mcp/server.py"]
-    }
-  }
-}
 ```
+.venv\Scripts\python.exe niagara_setup.py register
+```
+
+It adds the `niagara-bacnet` entry to Claude Desktop's config (`%APPDATA%\Claude\claude_desktop_config.json`, the Microsoft Store copy, or the macOS/Linux location) with this folder's paths, keeps every other server and setting, and backs the file up first. A second run changes nothing. If the file is not valid JSON it is left alone and you are told why. `--dry-run` shows the change without making it; `--config` points the server at another config file.
+
+Quit Claude Desktop fully (system tray → Quit) and reopen it. Leave `confirm_override` and `release_override` on "ask every time". To edit the file by hand instead, use the block in `claude_desktop_config.example.json`.
 
 **8. Acceptance prompts**
 
@@ -151,6 +156,15 @@ For a JACE, the Niagara version is picked out and explained:
 - whether it is 4.15, the last Niagara 4 release and Tridium's long-term support release
 - or an older 4.x that will need an upgrade path
 - or Niagara 5, which this tool talks to over plain BACnet but has not yet been tested against
+
+## Other AI clients
+
+MCP is an open standard and this is a plain stdio server, so it is not tied to Claude. Anything that can start a local MCP server can use it:
+
+- **ChatGPT desktop, Codex CLI and the Codex IDE extension** share one config. `niagara_setup.py register --client codex` adds the server to `~/.codex/config.toml` with `default_tools_approval_mode = "writes"`, so read-only tools run freely and anything that changes something asks first. ChatGPT on the web only uses remote servers, so it cannot reach this one.
+- **Claude Code, VS Code (Copilot), Cursor, Windsurf, Cline, Gemini CLI** and others: `niagara_setup.py register --client print` prints the snippet or command for each, with this folder's paths filled in.
+
+The safety model does not depend on the client. The allowlist, priority floor, one-time confirm tokens and audit log are enforced by the server and the poller. How well the two-step preview and confirm works still depends on the model following the server's instructions, and has only been tried with Claude.
 
 ## Several stations, and controllers that are not JACEs
 
@@ -407,11 +421,14 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 | `energy.py` | Meter discovery and energy summaries. |
 | `report.py`, `install_report_task.ps1` | Building health report, and its weekly scheduled task. |
 | `sim_jace.py`, `config.sim.yaml`, `config.multi.yaml` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller) and configs for one and two stations. |
-| `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_energy.py`, `test_s223.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
-| `setup.bat` / `setup.ps1`, `setup.sh` | One-step install for Windows, and for Linux/macOS. |
+| `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_energy.py`, `test_s223.py`, `test_setup_tools.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
+| `setup.bat` / `setup.ps1`, `setup.sh` | One-step install for Windows, and for Linux/macOS; runs the wizard the first time. |
+| `niagara_setup.py`, `doctor.bat` | Setup wizard (`init`), AI-client registration (`register`) and the health check (`doctor`). |
 | `run_poller.bat`, `run_sim.bat`, `run_poller_sim.bat`, `install_poller_task.ps1` | Windows helpers: poller in a window, simulator, always-on scheduled task. |
 
 ## Troubleshooting
+
+Run `doctor.bat` first: it checks each of these and names the fix.
 
 | Symptom | Likely cause |
 | --- | --- |
@@ -420,7 +437,7 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 | "reports instance X, but config.yaml expects Y" | Fix `jace_device_instance`. |
 | Write refused by the JACE | The point is not exported as commandable, or the BACnet licence lacks export (server) write rights. |
 | Claude says the poller is not running | Start `run_poller.bat` or the scheduled task. Check `logs\poller.log`. |
-| Server missing in Claude Desktop | Quit and reopen Claude Desktop fully. Check `%APPDATA%\Claude\logs\mcp-server-niagara-bacnet.log`. Paths in the config must be absolute with doubled backslashes. |
+| Server missing in Claude Desktop | Run `niagara_setup.py register`, then quit and reopen Claude Desktop fully. Check `%APPDATA%\Claude\logs\mcp-server-niagara-bacnet.log`. Paths in the config must be absolute with doubled backslashes. |
 | Values marked `stale` | The poller is stopped, the JACE is offline, or the laptop slept. |
 | `histories` lists nothing | The histories were added in the wrong view. They must be added in the Bacnet Niagara Log Export Manager view of the Export Table. A descriptor in fault with "Server capability not licensed" means the BACnet licence has no export. |
 | A history shows `error:` in `list_histories` | The message is the station's own. Check the descriptor's status in the Export Table, then `bacnet_client.py history NAME` to see the raw reply. |

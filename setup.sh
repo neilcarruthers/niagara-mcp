@@ -18,15 +18,17 @@ echo "Installing packages (a few minutes the first time) ..."
 .venv/bin/python -m pip install -r requirements.txt --quiet
 
 mkdir -p data logs
-if [ ! -f config.yaml ]; then
-  cp config.example.yaml config.yaml
-  echo
-  echo "Created config.yaml. Open it and set the values marked CHANGE ME."
-fi
 
 echo
 echo "Running offline checks ..."
 .venv/bin/python tests/unit_checks.py | tail -n 1
 echo
-echo "Setup finished. Next: edit config.yaml, then run"
-echo "  .venv/bin/python bacnet_client.py whois"
+if [ ! -f config.yaml ]; then
+  # Finds the JACE, writes config.yaml, offers to add the server to Claude Desktop, then runs doctor.
+  .venv/bin/python niagara_setup.py init || true
+else
+  echo "config.yaml already exists; checking it. (Run '.venv/bin/python niagara_setup.py init' to start over.)"
+  .venv/bin/python niagara_setup.py doctor || true
+fi
+echo
+echo "Run '.venv/bin/python niagara_setup.py doctor' any time to check the setup again."

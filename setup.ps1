@@ -26,15 +26,17 @@ Write-Host "Installing packages (a few minutes the first time) ..."
 if ($LASTEXITCODE -ne 0) { throw "pip install failed. Check the internet connection and try again." }
 
 New-Item -ItemType Directory -Force data, logs | Out-Null
-if (-not (Test-Path "config.yaml")) {
-    Copy-Item config.example.yaml config.yaml
-    Write-Host ""
-    Write-Host "Created config.yaml. Open it and set jace_address and jace_device_instance." -ForegroundColor Yellow
-}
 
 Write-Host ""
 Write-Host "Running offline checks ..."
 & $py tests\unit_checks.py | Select-Object -Last 1
 Write-Host ""
-Write-Host "Setup finished. Next: edit config.yaml, then run"
-Write-Host "  .venv\Scripts\python.exe bacnet_client.py whois"
+if (-not (Test-Path "config.yaml")) {
+    # Finds the JACE, writes config.yaml, offers to add the server to Claude Desktop, then runs doctor.
+    & $py niagara_setup.py init
+} else {
+    Write-Host "config.yaml already exists; checking it. (Run '.venv\Scripts\python.exe niagara_setup.py init' to start over.)"
+    & $py niagara_setup.py doctor
+}
+Write-Host ""
+Write-Host "Run doctor.bat any time to check the setup again."
