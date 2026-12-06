@@ -1,0 +1,74 @@
+# niagara-mcp configuration.
+# Copy to config.yaml and fill in the values marked CHANGE ME.
+# Anything left out falls back to the defaults in config.py.
+
+site:
+  id: my-site                           # CHANGE ME: short id used in tags and exports
+  name: My Site                       # CHANGE ME
+  tz: America/Winnipeg                # CHANGE ME: the station's IANA time zone (history times use it)
+
+bacnet:
+  # Laptop address on the NIC facing the JACE, with mask ("192.168.1.50/24").
+  # "auto" picks the interface that routes to the JACE and assumes /24.
+  local_ip: auto                      # CHANGE ME if auto picks the wrong NIC
+  local_port: 47808                   # only one program on the laptop can hold this
+  local_device_instance: 3056001      # this laptop's own BACnet device id; must be unique on the network
+  jace_address: 192.168.1.140         # CHANGE ME  (add ":47809" if the JACE uses another port)
+  jace_device_instance: 1000          # Local Device > Object Id in Workbench
+  apdu_timeout_ms: 3000
+  apdu_retries: 1
+  bbmd_address: null                  # set only if the JACE is across a router and you need discovery
+  bbmd_ttl: 900
+
+# BACnet object names of the health AVs in the JACE export table.
+# Delete a line (or set it to null) if that point isn't exported.
+health_points:
+  cpu_pct: Sys_CPU_Pct
+  heap_used_mb: Sys_Heap_Used_MB
+  heap_max_mb: Sys_Heap_Max_MB
+  mem_free_mb: Sys_Mem_Free_MB
+  ru_used: null
+
+poller:
+  poll_interval_s: 60                 # keep at 30 or slower so polling doesn't load the JACE
+  heartbeat_s: 900                    # store a history row at least this often
+  object_list_refresh_s: 900
+  command_check_s: 1.0
+  retention_days: 90
+  rpm_batch: 15                       # points per request; 15 fits the JACE's 480-byte APDU in one frame
+
+# Station histories: Niagara histories exported as BACnet Trend Log objects
+# (Export Table > Bacnet Niagara Log Export Manager view). The poller copies them.
+histories:
+  enabled: true
+  sync_interval_s: 300                # how often to look for new records once a history is copied
+  backfill_days: 0                    # how far back the first copy reaches; 0 = everything the station holds
+  records_per_request: 18             # 18 records fit the JACE's 480-byte APDU in one frame
+  retention_days: 730
+
+writes:
+  enabled: true
+  priority: 8                         # manual operator. 1-7 are refused in code.
+  token_ttl_s: 120
+  # Only these object names can ever be written. Analog points need min and max.
+  allowlist:
+    MCP_Test_SP: {min: 15, max: 28}
+    MCP_Test_Cmd: {}
+
+tagging:
+  exclude:
+    - {pattern: "^MCP_Test_", reason: "MCP override test point"}
+    - {pattern: "^Sys_", reason: "JACE health diagnostic, not a building point"}
+    - {pattern: "^Spare", reason: "spare point"}
+  auto_accept_confidence: 0.85
+  # Equipment for points whose names do not start with it (AHU1_..., PM2_... need no rule).
+  # The matched part is taken out of the name before the rest is read. \1 is the first group.
+  # equip_rules:
+  #   - {pattern: '(?i)\s*(?:element\s*|\s)([A-H])$', id: 'PM-\1', name: 'Power Meter Element \1', kind: elecMeter}
+
+# Optional: automatic re-sync of Niagara tags through the nHaystack module.
+nhaystack:
+  url: null                           # e.g. http://192.168.1.140/haystack/read?filter=point
+  user: null
+  password_env: NHAYSTACK_PASSWORD    # the password is read from this environment variable
+  resync_hours: 0                     # 0 = manual only (use the import_niagara_tags tool)

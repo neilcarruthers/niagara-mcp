@@ -1,0 +1,54 @@
+# Config for running against sim_jace.py instead of a real JACE.
+# Point NIAGARA_MCP_CONFIG at this file. It keeps its own database so
+# simulated data never mixes with the real station's history.
+
+site:
+  id: sim-site
+  name: Simulated Site
+  tz: America/Edmonton
+
+paths:
+  db: data/sim.db
+  exports: data/exports_sim
+  audit_log: audit.sim.log
+  logs: logs
+
+bacnet:
+  local_ip: 127.0.0.1/24
+  local_port: 47808
+  local_device_instance: 3056001
+  jace_address: 127.0.0.1:47809
+  jace_device_instance: 1001
+  apdu_timeout_ms: 1500
+  apdu_retries: 1
+
+health_points:
+  cpu_pct: Sys_CPU_Pct
+  heap_used_mb: Sys_Heap_Used_MB
+  heap_max_mb: Sys_Heap_Max_MB
+  mem_free_mb: Sys_Mem_Free_MB
+  ru_used: null
+
+poller:
+  poll_interval_s: 5
+  heartbeat_s: 60
+  object_list_refresh_s: 60
+  command_check_s: 0.5
+  retention_days: 90
+  rpm_batch: 20
+
+histories:
+  enabled: true
+  sync_interval_s: 5
+  backfill_days: 0
+  records_per_request: 18
+  max_requests_per_pass: 200
+
+writes:
+  enabled: true
+  priority: 8
+  token_ttl_s: 120
+  allowlist:
+    MCP_Test_SP: {min: 15, max: 28}
+    MCP_Test_Cmd: {}
+    AHU1_Misc_7: {min: 0, max: 10}    # not commandable: proves that case is refused

@@ -1,0 +1,14 @@
+# Versions this project was built and tested against (Dec 2026).
+# mcp 2.x is a different API from 1.x (FastMCP became MCPServer); do not unpin casually.
+mcp==2.3.0
+BAC0==2026.7.25
+bacpypes3==0.1.1
+PyYAML==6.0.4
+tzdata>=2025.1
+
+# Tagging exports and Brick validation. The Brick release brickschema
+# loads sets the class names, so keep this pinned.
+brickschema==0.8.0
+
+# Text-layer cross-check of drawing PDFs
+pdfplumber==0.11.11

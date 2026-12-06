@@ -1,0 +1,790 @@
+"""Always-on poller: the only process that talks BACnet.
+
+It keeps data/bas.db live (current values, history, hourly rollups), discovers
+new points in the JACE export table, copies the station's own histories (exported
+as BACnet Trend Logs) into the database, and executes the read/override/release
+requests the MCP server leaves in the commands table.
+
+    python poller.py            run until stopped (Ctrl+C)
+    python poller.py --once     one discovery + one poll, then exit (smoke test)
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import logging
+import logging.handlers
+import os
+import sys
+import time
+from typing import Any
+
+import db
+import overrides
+import trendlog
+from bacnet_client import OBJ_SHORT, BacnetClient, BacnetError, ObjectMeta
+from config import Config, load_config
+
+log = logging.getLogger("niagara_mcp.poller")
+
+# A command older than this is never executed. It stops an override that was
+# confirmed while the poller was down from landing minutes or hours later.
+COMMAND_MAX_AGE_S = 30.0
+
+
+def _meta_hash(m: ObjectMeta) -> str:
+    raw = "|".join([m.object_type, m.name, m.description, m.units, str(int(m.commandable))])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+class Poller:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.conn = db.connect(cfg.db_path)
+        db.init(self.conn, cfg)
+        self.client = BacnetClient(cfg)
+        self.io_lock = asyncio.Lock()  # one BACnet exchange at a time: gentle on the JACE
+        self.online = False
+        self.last_stored: dict[int, tuple[float | None, float, str]] = {}
+        self._stop = asyncio.Event()
+        self._discover_now = asyncio.Event()
+        self._sync_now = asyncio.Event()
+        self._log_count: dict[int, int] = {}  # records per request that each history accepts
+
+    # -------------------------------------------------------------- status
+    def _status(self, **fields: Any) -> None:
+        fields["heartbeat_ts"] = db.now()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.conn.execute(f"UPDATE poller_status SET {cols} WHERE id=1", tuple(fields.values()))
+
+    def _set_online(self, online: bool, error: str | None = None) -> None:
+        if online != self.online:
+            log.info("JACE is %s", "online" if online else f"OFFLINE ({error})")
+        self.online = online
+        self._status(device_online=int(online), last_error=None if online else error)
+
+    # ----------------------------------------------------------- discovery
+    async def discover(self) -> dict:
+        """Sync the points table with the JACE export table."""
+        async with self.io_lock:
+            instance = await self.client.identify()
+            everything = await self.client.object_list_all()
+        objects = [(t, i) for t, i in everything if t in OBJ_SHORT]
+        log_instances = [i for t, i in everything if t == "trend-log"]
+        metas: list[ObjectMeta] = []
+        for chunk in db.chunks(objects, int(self.cfg["poller"]["rpm_batch"])):
+            async with self.io_lock:
+                metas.extend(await self.client.read_meta(chunk))
+        ts = db.now()
+        added = changed = 0
+        seen: set[tuple[str, int]] = set()
+        with db.transaction(self.conn):
+            for m in metas:
+                seen.add((m.object_type, m.instance))
+                h = _meta_hash(m)
+                row = self.conn.execute(
+                    "SELECT id, meta_hash, tag_status FROM points WHERE object_type=? AND instance=?",
+                    (m.object_type, m.instance),
+                ).fetchone()
+                if row is None:
+                    self.conn.execute(
+                        "INSERT INTO points(object_type, instance, name, description, units, commandable, "
+                        "extra, present, first_seen, last_seen, meta_hash) VALUES (?,?,?,?,?,?,?,1,?,?,?)",
+                        (m.object_type, m.instance, m.name, m.description, m.units,
+                         int(m.commandable), db.jd(m.extra), ts, ts, h),
+                    )
+                    added += 1
+                elif row["meta_hash"] != h:
+                    # name/description/units changed in the export table: tags need another look
+                    if row["tag_status"] == "approved":
+                        self.conn.execute(
+                            "UPDATE points SET tag_status='review', review_reason=? WHERE id=?",
+                            ("BACnet name, description or units changed since these tags were approved", row["id"]),
+                        )
+                    elif row["tag_status"] != "excluded":
+                        self.conn.execute("UPDATE points SET tag_status='untagged' WHERE id=?", (row["id"],))
+                    self.conn.execute(
+                        "UPDATE points SET name=?, description=?, units=?, commandable=?, extra=?, "
+                        "present=1, last_seen=?, meta_hash=? WHERE id=?",
+                        (m.name, m.description, m.units, int(m.commandable), db.jd(m.extra), ts, h, row["id"]),
+                    )
+                    changed += 1
+                else:
+                    self.conn.execute("UPDATE points SET present=1, last_seen=? WHERE id=?", (ts, row["id"]))
+            gone = 0
+            for row in self.conn.execute("SELECT id, object_type, instance FROM points WHERE present=1").fetchall():
+                if (row["object_type"], row["instance"]) not in seen:
+                    self.conn.execute("UPDATE points SET present=0 WHERE id=?", (row["id"],))
+                    gone += 1
+        self._status(last_discovery_ts=ts, device_instance=instance)
+        self._set_online(True)
+        summary = {"objects": len(metas), "added": added, "changed": changed, "removed": gone}
+        if added or changed or gone:
+            log.info("Discovery: %s", summary)
+        if self.cfg["histories"].get("enabled"):
+            try:
+                summary["histories"] = await self._discover_histories(log_instances, instance)
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    raise
+                log.warning("Could not read the exported histories: %s", exc.message)
+                summary["histories"] = {"error": exc.message}
+        try:
+            # in a worker thread with its own connection: deriving Brick classes takes a
+            # few seconds and must not hold up override or release commands
+            tagged = await asyncio.to_thread(self._run_tagger)
+            if tagged.get("processed"):
+                log.info("Tagger: %s", {k: v for k, v in tagged.items() if k != "brick"})
+            summary["tagger"] = {k: v for k, v in tagged.items() if k != "brick"}
+        except Exception:  # tagging must never take the poller down
+            log.exception("Tagger failed")
+        return summary
+
+    async def _discover_histories(self, instances: list[int], device_instance: int) -> dict:
+        """Sync the trendlogs table with the Trend Log objects the JACE exports."""
+        metas = []
+        for chunk in db.chunks(instances, 6):
+            async with self.io_lock:
+                metas.extend(await self.client.read_trendlog_meta(chunk))
+        ts = db.now()
+        added = renamed = 0
+        seen: set[int] = set()
+        with db.transaction(self.conn):
+            for m in metas:
+                seen.add(m.instance)
+                fields = (m.name, m.description, db.jd(m.ref), None if m.enabled is None else int(m.enabled),
+                          m.record_count, m.total_record_count, m.buffer_size, m.log_interval_s, ts)
+                row = self.conn.execute("SELECT id, name FROM trendlogs WHERE instance=?", (m.instance,)).fetchone()
+                if row is None:
+                    self.conn.execute(
+                        "INSERT INTO trendlogs(name, description, ref, enabled, record_count, total_record_count, "
+                        "buffer_size, log_interval_s, last_seen, instance, first_seen, present) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,1)", fields + (m.instance, ts))
+                    added += 1
+                    continue
+                if row["name"] != m.name:
+                    # A different history may now sit at this instance number. The stored
+                    # records are a copy of the station's, so drop them and read again.
+                    self.conn.execute("DELETE FROM station_history WHERE log_id=?", (row["id"],))
+                    self.conn.execute(
+                        "UPDATE trendlogs SET last_local=NULL, last_ts=NULL, sync_state=NULL, last_error=NULL "
+                        "WHERE id=?", (row["id"],))
+                    renamed += 1
+                self.conn.execute(
+                    "UPDATE trendlogs SET name=?, description=?, ref=?, enabled=?, record_count=?, "
+                    "total_record_count=?, buffer_size=?, log_interval_s=?, last_seen=?, present=1 WHERE id=?",
+                    fields + (row["id"],))
+            gone = 0
+            for row in self.conn.execute("SELECT id, instance FROM trendlogs WHERE present=1").fetchall():
+                if row["instance"] not in seen:
+                    self.conn.execute("UPDATE trendlogs SET present=0 WHERE id=?", (row["id"],))
+                    gone += 1
+            links = trendlog.link_all(self.conn, device_instance)
+        out = {"found": len(metas), "added": added, "renamed": renamed, "removed": gone, **links}
+        if added or renamed or gone:
+            log.info("Station histories: %s", out)
+            self._sync_now.set()
+        # History timestamps come from the station clock: note how far it is from this laptop's.
+        try:
+            async with self.io_lock:
+                stamp = await self.client.read_device_clock()
+            station_ts = trendlog.to_epoch(stamp, trendlog.site_tz(self.cfg)) if stamp else None
+            if station_ts is not None:
+                self.conn.execute(
+                    "INSERT INTO meta(key, value) VALUES ('station_clock_skew_s', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(round(station_ts - db.now(), 1) + 0.0),))
+        except BacnetError as exc:
+            if exc.kind == "timeout":
+                raise
+        return out
+
+    def _run_tagger(self) -> dict:
+        import tagger
+
+        conn = db.connect(self.cfg.db_path)
+        try:
+            return tagger.run(conn, self.cfg)
+        finally:
+            conn.close()
+
+    # ---------------------------------------------------------------- poll
+    def _load_last_stored(self) -> None:
+        rows = self.conn.execute(
+            "SELECT r.point_id, r.value, r.ts, r.status_flags FROM readings r "
+            "JOIN (SELECT point_id, MAX(ts) AS ts FROM readings GROUP BY point_id) m "
+            "ON m.point_id = r.point_id AND m.ts = r.ts"
+        ).fetchall()
+        self.last_stored = {r["point_id"]: (r["value"], r["ts"], r["status_flags"] or "") for r in rows}
+
+    def _deadband(self, point) -> float:
+        if point["deadband"] is not None:
+            return float(point["deadband"])
+        if not point["object_type"].startswith("analog"):
+            return 0.0
+        table = self.cfg["poller"]["deadband"]
+        units = point["units"] or ""
+        if units in table:
+            return float(table[units])
+        if units in ("", "no-units"):
+            # the station sent no unit: go by what the point is tagged as measuring
+            tags = db.jl(point["tags"])
+            for marker, unit in (("freq", "hertz"), ("pf", "power-factor"), ("energy", "kilowatt-hours"),
+                                 ("power", "kilowatts"), ("current", "amperes"), ("volt", "volts")):
+                if tags.get(marker) is True and unit in table:
+                    return float(table[unit])
+        return float(table.get("default", 0.5))
+
+    def _record(self, point, reading, ts: float) -> None:
+        pid = point["id"]
+        self.conn.execute(
+            "INSERT INTO current(point_id, value, value_text, status_flags, ts, error) VALUES (?,?,?,?,?,?) "
+            "ON CONFLICT(point_id) DO UPDATE SET value=excluded.value, value_text=excluded.value_text, "
+            "status_flags=excluded.status_flags, ts=excluded.ts, error=excluded.error",
+            (pid, reading.value, reading.value_text, reading.status_flags, ts, reading.error),
+        )
+        if reading.error or reading.value is None:
+            return
+        last = self.last_stored.get(pid)
+        store = last is None
+        if not store:
+            last_value, last_ts, last_flags = last
+            store = (
+                last_value is None
+                or abs(reading.value - last_value) > self._deadband(point)
+                or (point["object_type"].startswith(("binary", "multi")) and reading.value != last_value)
+                or reading.status_flags != last_flags
+                or (ts - last_ts) >= float(self.cfg["poller"]["heartbeat_s"])
+            )
+        if store:
+            self.conn.execute(
+                "INSERT INTO readings(point_id, ts, value, status_flags) VALUES (?,?,?,?)",
+                (pid, ts, reading.value, reading.status_flags),
+            )
+            self.last_stored[pid] = (reading.value, ts, reading.status_flags)
+
+    async def poll_once(self) -> int:
+        points = self.conn.execute("SELECT * FROM points WHERE present=1 ORDER BY id").fetchall()
+        if not points:
+            return 0
+        started = time.monotonic()
+        by_key = {(p["object_type"], p["instance"]): p for p in points}
+        count = 0
+        for chunk in db.chunks(list(by_key), int(self.cfg["poller"]["rpm_batch"])):
+            async with self.io_lock:
+                readings = await self.client.read_present_values(chunk)
+            ts = db.now()
+            with db.transaction(self.conn):
+                for r in readings:
+                    self._record(by_key[(r.object_type, r.instance)], r, ts)
+                    count += 1
+        elapsed_ms = (time.monotonic() - started) * 1000.0
+        self._status(last_poll_ts=db.now(), last_poll_ms=round(elapsed_ms, 1), points_polled=count)
+        self._set_online(True)
+        return count
+
+    # ------------------------------------------------------ station history
+    async def _sync_history(self, hist, tz, limit: int) -> tuple[int, int, str]:
+        """Copy the records of one trend log that are newer than what is stored.
+
+        Returns (requests used, records stored, state). state is 'ok' when the copy
+        has reached the newest record, 'catching_up' when the request limit stopped
+        it first, 'error' when the station would not hand the records over.
+        """
+        h = self.cfg["histories"]
+        count = self._log_count.get(hist["id"], max(1, int(h["records_per_request"])))
+        last_ts = hist["last_ts"]
+        ref = trendlog.parse_stamp(hist["last_local"])
+        if ref is None and float(h.get("backfill_days") or 0) > 0:
+            ref = trendlog.from_epoch(db.now() - float(h["backfill_days"]) * 86400.0, tz)
+        requests = stored = stuck = 0
+        state, error = "catching_up", None
+        try:
+            while requests < limit:
+                requests += 1
+                async with self.io_lock:
+                    # asks for fewer records if the station refuses the size, and remembers what worked
+                    page, count = await self.client.read_log_adaptive(hist["instance"], ref, count)
+                self._log_count[hist["id"]] = count
+                rows, newest = trendlog.convert_page(page.records, tz, last_ts)
+                if rows:
+                    ref = max(rows, key=lambda r: r[0])[4]
+                    with db.transaction(self.conn):
+                        for ts, value, flags, kind, _stamp in rows:
+                            verb = "REPLACE" if kind == "value" else "IGNORE"
+                            self.conn.execute(
+                                f"INSERT OR {verb} INTO station_history(log_id, ts, value, flags) VALUES (?,?,?,?)",
+                                (hist["id"], ts, value, flags or None))
+                        self.conn.execute("UPDATE trendlogs SET last_local=?, last_ts=? WHERE id=?",
+                                          (trendlog.stamp_text(ref), newest, hist["id"]))
+                    last_ts = newest
+                    stored += len(rows)
+                    stuck = 0
+                    if page.last_item or (page.count < count and not page.more_items):
+                        state = "ok"
+                        break
+                    continue
+                # nothing new on this page
+                if not (page.more_items or (page.count >= count and not page.last_item)):
+                    state = "ok"
+                    break
+                # A full page with nothing to store. Either it held only records that are
+                # not kept (time changes), or the station is replaying the hour that repeats
+                # when clocks go back. Step forward so the copy cannot loop.
+                stuck += 1
+                tail = page.last_stamp
+                if tail is not None and (ref is None or tail > ref):
+                    ref = tail
+                elif ref is not None and stuck <= 3:
+                    ref = trendlog.add_hours_floor(ref)
+                    log.warning("History %s: stepped past %s to get beyond repeated records", hist["name"],
+                                trendlog.stamp_text(ref))
+                else:
+                    state, error = "error", "The station keeps returning records that are already stored."
+                    break
+                self.conn.execute("UPDATE trendlogs SET last_local=? WHERE id=?", (trendlog.stamp_text(ref), hist["id"]))
+        except BacnetError as exc:
+            state, error = "error", exc.message
+            if exc.kind == "timeout":
+                self.conn.execute("UPDATE trendlogs SET last_sync_ts=?, sync_state=?, last_error=? WHERE id=?",
+                                  (db.now(), state, error, hist["id"]))
+                raise
+        self.conn.execute("UPDATE trendlogs SET last_sync_ts=?, sync_state=?, last_error=? WHERE id=?",
+                          (db.now(), state, error, hist["id"]))
+        return requests, stored, state
+
+    async def sync_histories(self, max_requests: int | None = None) -> dict:
+        """One pass over every exported history, oldest-synced first."""
+        budget = int(max_requests or self.cfg["histories"]["max_requests_per_pass"])
+        tz = trendlog.site_tz(self.cfg)
+        logs = self.conn.execute(
+            "SELECT * FROM trendlogs WHERE present=1 ORDER BY COALESCE(last_sync_ts, 0), id").fetchall()
+        out = {"histories": len(logs), "requests": 0, "new_records": 0, "catching_up": 0, "errors": 0}
+        if not logs:
+            return out
+        each = max(5, budget // len(logs))
+        for hist in logs:
+            left = budget - out["requests"]
+            if left <= 0:
+                out["catching_up"] += 1  # not reached this pass
+                continue
+            used, stored, state = await self._sync_history(hist, tz, min(each, left))
+            out["requests"] += used
+            out["new_records"] += stored
+            out["catching_up"] += state == "catching_up"
+            out["errors"] += state == "error"
+        return out
+
+    # ------------------------------------------------------------ commands
+    async def _snapshot(self, point) -> dict:
+        """Present value, status flags and priority array, read live."""
+        t, i = point["object_type"], point["instance"]
+        reading = await self.client.read_one(t, i)
+        if reading.error:
+            raise BacnetError("device_error", f"Could not read {point['name']}: {reading.error}")
+        snap: dict[str, Any] = {
+            "value": reading.value,
+            "value_text": reading.value_text,
+            "status_flags": reading.status_flags,
+            "priority_array": None,
+            "active_priority": None,
+            "relinquish_default": None,
+        }
+        if point["commandable"]:
+            pa = await self.client.read_priority_array(t, i)
+            snap["priority_array"] = pa
+            snap["active_priority"] = overrides.active_priority(pa)
+            snap["relinquish_default"] = await self.client.read_relinquish_default(t, i)
+        ts = db.now()
+        with db.transaction(self.conn):
+            self._record(point, reading, ts)
+        snap["ts"] = ts
+        return snap
+
+    async def _execute(self, cmd) -> dict:
+        kind = cmd["kind"]
+        if kind == "discover":
+            return await self.discover()
+        point = self.conn.execute("SELECT * FROM points WHERE id=?", (cmd["point_id"],)).fetchone()
+        if point is None:
+            raise BacnetError("unknown_object", "That point is not in the database.")
+        if kind in ("read", "priority_array"):
+            async with self.io_lock:
+                return await self._snapshot(point)
+        if kind not in ("override", "release"):
+            raise BacnetError("unsupported", f"Unknown command kind {kind!r}.")
+
+        # ---- writes: every rule is re-checked here, whatever the server decided
+        prio = self.cfg.write_priority
+        try:
+            entry = overrides.check_allowed(self.cfg, point)
+            if cmd["priority"] != prio:
+                raise overrides.OverrideRefused(
+                    f"Command asked for priority {cmd['priority']}; only priority {prio} is written."
+                )
+            value = None
+            if kind == "override":
+                value = overrides.coerce_value(point, cmd["value"], entry)
+        except overrides.OverrideRefused as exc:
+            raise BacnetError("refused", str(exc)) from None
+
+        t, i = point["object_type"], point["instance"]
+        async with self.io_lock:
+            # The allowlist is by name, and names here date from the last discovery.
+            # Confirm the object still carries that name before writing to it.
+            live_name = await self.client.read_name(t, i)
+            if live_name != point["name"]:
+                raise BacnetError(
+                    "refused",
+                    f"{db.short_id(t, i)} is now named {live_name!r} on the JACE, not {point['name']!r}. "
+                    "The export table changed; run refresh_points and try again.",
+                )
+            before = await self._snapshot(point)
+            # record the attempt first, so a crash mid-write still leaves a trace
+            db.audit(self.conn, f"{kind}_sending", actor="poller", obj=point["name"], old_value=before["value"],
+                     new_value=value, priority=prio, reason=cmd["reason"], result="sending",
+                     detail={"command_id": cmd["id"]}, log_path=self.cfg.audit_log_path)
+            try:
+                await self.client.write_priority(t, i, value, prio)
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    raise BacnetError(
+                        "unconfirmed",
+                        f"The JACE did not acknowledge the write to {point['name']}, so it may or may not "
+                        "have taken effect. Check the point with get_priority_array before trying again.",
+                    ) from None
+                raise
+            after = await self._snapshot(point)
+        slot = after["priority_array"][prio - 1] if after["priority_array"] else None
+        slot_ok = overrides.values_match(t, slot, value)
+        in_control = after["active_priority"] == prio if kind == "override" else None
+        result = {
+            "written": slot_ok,
+            "priority": prio,
+            "requested_value": value,
+            "old_value": before["value"],
+            "new_value": after["value"],
+            "slot_value": slot,
+            "active_priority": after["active_priority"],
+            "in_control": in_control,
+            "status_flags": after["status_flags"],
+            "relinquish_default": after["relinquish_default"],
+            "priority_array": after["priority_array"],
+        }
+        with db.transaction(self.conn):
+            if kind == "override" and slot_ok:
+                self.conn.execute(
+                    "INSERT OR REPLACE INTO active_overrides(point_id, value, priority, reason, set_ts, command_id) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (point["id"], value, prio, cmd["reason"], db.now(), cmd["id"]),
+                )
+            if kind == "release" and slot_ok:
+                self.conn.execute("DELETE FROM active_overrides WHERE point_id=?", (point["id"],))
+            db.audit(
+                self.conn,
+                kind,
+                actor="poller",
+                obj=point["name"],
+                old_value=before["value"],
+                new_value=after["value"],
+                priority=prio,
+                reason=cmd["reason"],
+                result="ok" if slot_ok else "readback_mismatch",
+                detail={"command_id": cmd["id"], "requested": value, "slot_value": slot,
+                        "active_priority": after["active_priority"]},
+                log_path=self.cfg.audit_log_path,
+            )
+        if not slot_ok:
+            raise BacnetError(
+                "readback_mismatch",
+                f"The JACE accepted the write, but priority {prio} of {point['name']} reads back "
+                f"{slot!r} instead of {value!r}. Treat this as failed and check the point in Workbench.",
+            )
+        return result
+
+    async def run_commands(self) -> int:
+        rows = self.conn.execute("SELECT * FROM commands WHERE status='pending' ORDER BY id").fetchall()
+        done = 0
+        for cmd in rows:
+            age = db.now() - cmd["requested_ts"]
+            if age > COMMAND_MAX_AGE_S:
+                self.conn.execute(
+                    "UPDATE commands SET status='expired', completed_ts=?, error_kind='expired', error=? WHERE id=?",
+                    (db.now(), f"Not executed: the request was {age:.0f} s old when the poller saw it.", cmd["id"]),
+                )
+                if cmd["kind"] in ("override", "release"):
+                    db.audit(self.conn, cmd["kind"], actor="poller", priority=cmd["priority"],
+                             reason=cmd["reason"], result="expired",
+                             detail={"command_id": cmd["id"], "age_s": round(age, 1)},
+                             log_path=self.cfg.audit_log_path)
+                continue
+            self.conn.execute("UPDATE commands SET status='running', started_ts=? WHERE id=?", (db.now(), cmd["id"]))
+            try:
+                result = await self._execute(cmd)
+                self.conn.execute(
+                    "UPDATE commands SET status='done', completed_ts=?, result=? WHERE id=?",
+                    (db.now(), db.jd(result), cmd["id"]),
+                )
+                self._set_online(True)
+            except BacnetError as exc:
+                if exc.kind in ("timeout", "unconfirmed"):
+                    self._set_online(False, exc.message)
+                self.conn.execute(
+                    "UPDATE commands SET status='failed', completed_ts=?, error_kind=?, error=? WHERE id=?",
+                    (db.now(), exc.kind, exc.message, cmd["id"]),
+                )
+                if cmd["kind"] in ("override", "release") and exc.kind != "readback_mismatch":
+                    name = self.conn.execute("SELECT name FROM points WHERE id=?", (cmd["point_id"],)).fetchone()
+                    db.audit(self.conn, cmd["kind"], actor="poller", obj=name["name"] if name else None,
+                             new_value=cmd["value"], priority=cmd["priority"], reason=cmd["reason"],
+                             result=f"failed:{exc.kind}", detail={"command_id": cmd["id"], "error": exc.message},
+                             log_path=self.cfg.audit_log_path)
+            except Exception as exc:  # never leave a command stuck in 'running'
+                log.exception("Command %s crashed", cmd["id"])
+                self.conn.execute(
+                    "UPDATE commands SET status='failed', completed_ts=?, error_kind='internal', error=? WHERE id=?",
+                    (db.now(), f"Poller error: {exc.__class__.__name__}", cmd["id"]),
+                )
+            done += 1
+        return done
+
+    # --------------------------------------------------------- maintenance
+    def rollup(self) -> int:
+        """Time-weighted hourly min/avg/max for every completed hour not yet rolled up."""
+        row = self.conn.execute("SELECT value FROM meta WHERE key='rolled_through'").fetchone()
+        current_hour = int(db.now() // 3600) * 3600
+        if row:
+            start = int(row["value"])
+        else:
+            first = self.conn.execute("SELECT MIN(ts) AS t FROM readings").fetchone()["t"]
+            if first is None:
+                return 0
+            start = int(first // 3600) * 3600
+        written = 0
+        hour = start
+        while hour < current_hour:
+            end = hour + 3600
+            pids = [r["point_id"] for r in self.conn.execute(
+                "SELECT DISTINCT point_id FROM readings WHERE ts < ?", (end,))]
+            with db.transaction(self.conn):
+                for pid in pids:
+                    prev = self.conn.execute(
+                        "SELECT value FROM readings WHERE point_id=? AND ts < ? ORDER BY ts DESC LIMIT 1",
+                        (pid, hour),
+                    ).fetchone()
+                    rows = self.conn.execute(
+                        "SELECT ts, value FROM readings WHERE point_id=? AND ts >= ? AND ts < ? ORDER BY ts",
+                        (pid, hour, end),
+                    ).fetchall()
+                    samples = [(hour, prev["value"])] if prev and prev["value"] is not None else []
+                    samples += [(r["ts"], r["value"]) for r in rows if r["value"] is not None]
+                    if not samples:
+                        continue
+                    area = 0.0
+                    for idx, (ts, value) in enumerate(samples):
+                        nxt = samples[idx + 1][0] if idx + 1 < len(samples) else end
+                        area += value * (nxt - ts)
+                    span = end - samples[0][0]
+                    values = [v for _, v in samples]
+                    self.conn.execute(
+                        "INSERT OR REPLACE INTO readings_hourly(point_id, hour_ts, vmin, vavg, vmax, n) "
+                        "VALUES (?,?,?,?,?,?)",
+                        (pid, hour, min(values), area / span if span > 0 else values[-1], max(values), len(rows)),
+                    )
+                    written += 1
+                self.conn.execute(
+                    "INSERT INTO meta(key, value) VALUES ('rolled_through', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(end),))
+            hour = end
+        return written
+
+    def purge(self) -> int:
+        """Drop raw readings past retention, keeping each point's latest row."""
+        days = float(self.cfg["poller"]["retention_days"])
+        cutoff = db.now() - days * 86400.0
+        row = self.conn.execute("SELECT value FROM meta WHERE key='rolled_through'").fetchone()
+        if row:
+            cutoff = min(cutoff, float(row["value"]))  # never purge hours that have no rollup yet
+        cur = self.conn.execute(
+            "DELETE FROM readings WHERE ts < ? AND ts < "
+            "(SELECT MAX(r2.ts) FROM readings r2 WHERE r2.point_id = readings.point_id)", (cutoff,))
+        keep_days = float(self.cfg["histories"].get("retention_days") or 0)
+        if keep_days > 0:
+            self.conn.execute("DELETE FROM station_history WHERE ts < ?", (db.now() - keep_days * 86400.0,))
+        self.conn.execute("DELETE FROM pending_overrides WHERE expires_ts < ?", (db.now() - 3600,))
+        self.conn.execute("DELETE FROM commands WHERE completed_ts < ?", (db.now() - 30 * 86400,))
+        return cur.rowcount
+
+    # ---------------------------------------------------------------- loops
+    async def _command_loop(self) -> None:
+        interval = float(self.cfg["poller"]["command_check_s"])
+        while not self._stop.is_set():
+            try:
+                self._status()
+                await self.run_commands()
+            except Exception:
+                log.exception("Command loop error")
+            await asyncio.sleep(interval)
+
+    async def _poll_loop(self) -> None:
+        interval = float(self.cfg["poller"]["poll_interval_s"])
+        refresh = float(self.cfg["poller"]["object_list_refresh_s"])
+        last_discovery = 0.0
+        while not self._stop.is_set():
+            tick = time.monotonic()
+            try:
+                if self._discover_now.is_set() or (tick - last_discovery) >= refresh or not self.online:
+                    self._discover_now.clear()
+                    await self.discover()
+                    last_discovery = time.monotonic()
+                await self.poll_once()
+            except BacnetError as exc:
+                self._set_online(False, exc.message)
+                if exc.kind != "timeout":
+                    log.warning("Poll failed: %s", exc.message)
+            except Exception:
+                log.exception("Poll loop error")
+            await asyncio.sleep(max(1.0, interval - (time.monotonic() - tick)))
+
+    async def _history_loop(self) -> None:
+        h = self.cfg["histories"]
+        interval = float(h["sync_interval_s"])
+        wait = 5.0  # first pass soon after start-up, once discovery has run
+        backlog = False
+        while not self._stop.is_set():
+            # a new history starts copying straight after the discovery that found it
+            try:
+                await asyncio.wait_for(self._sync_now.wait(), timeout=wait)
+            except asyncio.TimeoutError:
+                pass
+            self._sync_now.clear()
+            if not self.online:
+                wait = 5.0
+                continue
+            was_backlog, backlog = backlog, False
+            try:
+                result = await self.sync_histories()
+                backlog = bool(result["catching_up"])
+                if result["new_records"] >= 100 or (was_backlog and not backlog):
+                    log.info("Station histories: %s", result)
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    self._set_online(False, exc.message)
+                else:
+                    log.warning("History sync failed: %s", exc.message)
+            except Exception:
+                log.exception("History loop error")
+            wait = 2.0 if backlog else interval
+
+    async def _maintenance_loop(self) -> None:
+        last_purge = 0.0
+        last_sync = time.monotonic()
+        while not self._stop.is_set():
+            try:
+                rolled = self.rollup()
+                if rolled:
+                    log.info("Rolled up %d point-hours", rolled)
+                if time.monotonic() - last_purge > 86400 or last_purge == 0.0:
+                    purged = self.purge()
+                    last_purge = time.monotonic()
+                    if purged:
+                        log.info("Purged %d raw readings past retention", purged)
+                    self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                hours = float(self.cfg["nhaystack"].get("resync_hours") or 0)
+                if hours > 0 and self.cfg["nhaystack"].get("url") and time.monotonic() - last_sync > hours * 3600:
+                    last_sync = time.monotonic()
+                    import niagara_import
+
+                    report = await asyncio.to_thread(niagara_import.import_from_url, self.cfg, None)
+                    log.info("nHaystack re-sync: %s", {k: report.get(k) for k in ("matched", "unmatched", "conflicts")})
+            except Exception:
+                log.exception("Maintenance error")
+            await asyncio.sleep(600)
+
+    async def run(self, once: bool = False) -> int:
+        try:
+            await self.client.start()
+        except BacnetError as exc:
+            log.error("%s", exc.message)
+            self._status(last_error=exc.message, device_online=0)
+            return 2
+        self._status(
+            pid=os.getpid(), started_ts=db.now(), local_address=self.client.local_address,
+            jace_address=self.client.jace_address, device_online=0, last_error=None,
+        )
+        self._load_last_stored()
+        log.info("Poller up: local %s -> JACE %s, database %s",
+                 self.client.local_address, self.client.jace_address, self.cfg.db_path)
+        try:
+            if once:
+                try:
+                    summary = await self.discover()
+                    count = await self.poll_once()
+                    await self.run_commands()
+                    print(f"OK: {summary['objects']} objects discovered, {count} values polled.")
+                    if self.cfg["histories"].get("enabled"):
+                        hist = await self.sync_histories()
+                        print(f"OK: {hist['histories']} station histories, {hist['new_records']} records copied"
+                              + (" (more to copy; the running poller carries on)" if hist["catching_up"] else "")
+                              + (f", {hist['errors']} with errors" if hist["errors"] else "") + ".")
+                    return 0
+                except BacnetError as exc:
+                    self._set_online(False, exc.message)
+                    print(f"FAILED ({exc.kind}): {exc.message}")
+                    return 1
+            tasks = [
+                asyncio.create_task(self._command_loop()),
+                asyncio.create_task(self._poll_loop()),
+                asyncio.create_task(self._maintenance_loop()),
+            ]
+            if self.cfg["histories"].get("enabled"):
+                tasks.append(asyncio.create_task(self._history_loop()))
+            await self._stop.wait()
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            return 0
+        finally:
+            await self.client.stop()
+            self._status(device_online=0, last_error="poller stopped", pid=None)
+            self.conn.close()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+
+def _setup_logging(cfg: Config) -> None:
+    cfg.logs_dir.mkdir(parents=True, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    root = logging.getLogger("niagara_mcp")
+    root.setLevel(logging.INFO)
+    fh = logging.handlers.RotatingFileHandler(cfg.logs_dir / "poller.log", maxBytes=2_000_000, backupCount=5, encoding="utf-8")
+    fh.setFormatter(fmt)
+    root.addHandler(fh)
+    sh = logging.StreamHandler(sys.stderr)
+    sh.setFormatter(fmt)
+    root.addHandler(sh)
+
+
+def main() -> int:
+    # pythonw.exe (used by the scheduled task) has no console: give prints somewhere to go
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
+    ap = argparse.ArgumentParser(description="niagara-mcp BACnet poller")
+    ap.add_argument("--once", action="store_true", help="one discovery and one poll, then exit")
+    ap.add_argument("--config", help="path to config.yaml (default: next to this file)")
+    args = ap.parse_args()
+    cfg = load_config(args.config)
+    _setup_logging(cfg)
+    poller = Poller(cfg)
+    try:
+        return asyncio.run(poller.run(once=args.once))
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
