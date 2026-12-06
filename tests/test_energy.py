@@ -440,5 +440,79 @@ check("kWh eq" in umd and "read in ton-hours" in umd and "$278.40 CAD" in umd, "
 check(umd.index("## Electricity") < umd.index("## Heating") < umd.index("## Cooling") < umd.index("## Natural gas") < umd.index("## Water")
       < umd.index("## Steam"), "commodities in a fixed order")
 
+print("US units and currency")
+
+
+def near(a, b, tol=0.01) -> bool:
+    return a is not None and abs(a - b) <= tol
+
+
+US_RATES = {"units": "us", "currency": "usd", "rate_per_ccf_gas": 1.20, "rate_per_kgal_water": 10.0, "rate_per_klb_steam": 25.0,
+            "rate_per_therm": 1.0, "rate_per_kbtu": 0.02, "rate_per_kbtu_cooling": 0.01, "rate_per_kwh": 0.1}
+us = energy.summary(conn2, US_RATES, T0, T1, TZ)
+US = {m["name"]: m for m in us["meters"]}
+usby = us["totals"]["by_commodity"]
+check(us["window"].get("units") == "us" and "units" not in u["window"], "the window says us units (metric results do not change)")
+g = US["Gas_Meter"]
+check(g["unit"] == "CCF" and g["rate_unit"] == "CFH" and near(g["total"], 232 * 0.353147) and near(g["peak_rate"], 10 * 35.3147),
+      "gas in CCF, flow in CFH (1 m³ = 0.353147 CCF = 35.3147 ft³)", f"{g['total']} {g['peak_rate']}")
+check(near(g["days"][0]["total"], 136 * 0.353147) and near(g["baseload_rate"], 2 * 35.3147), "gas per day and baseload")
+check(g["cost"] == {"currency": "USD", "rate_per_ccf_gas": 1.2, "total": round(g["total"] * 1.2, 2),
+                    "after_hours": round(g["after_hours"] * 1.2, 2)}, "gas cost from rate_per_ccf_gas", str(g["cost"]))
+w = US["DCW_Meter"]
+check(w["unit"] == "US gal" and w["rate_unit"] == "gpm (US gal/min)" and near(w["total"], 10260, 0.001)
+      and near(w["days"][0]["total"], 7380, 0.001), "water in US gallons", f"{w['total']} {w['days'][0]['total']}")
+check(near(w["peak_rate"], 10, 0.001) and near(w["baseload_rate"], 1, 0.001), "water flow in gpm (per minute)",
+      f"{w['peak_rate']} {w['baseload_rate']}")
+check(w["cost"]["rate_per_kgal_water"] == 10.0 and w["cost"]["total"] == 102.6, "water cost per 1000 US gal", str(w["cost"]))
+st = US["Steam_Flow"]
+check(st["unit"] == "lb" and st["rate_unit"] == "lb/h" and near(st["total"], 23200, 0.001) and near(st["peak_rate"], 1000, 0.001)
+      and near(st["baseload_rate"], 200, 0.001), "steam in lb and lb/h", f"{st['total']} {st['peak_rate']}")
+check(st["cost"]["total"] == 580.0 and st["cost"]["rate_per_klb_steam"] == 25.0, "steam cost per 1000 lb", str(st["cost"]))
+th = US["CHW_TonHrs"]
+check(th["unit"] == "kBTU" and th["total"] == 27840 and th["total_ton_hours"] == 2320 and th["peak_tons"] == 100
+      and th["baseload_tons"] == 20, "cooling stays kBTU and adds ton-hours / tons (1 ton-hour = 12 kBTU)", str(th))
+check("total_gj" not in th and th["total_kwh_equiv"] == round(27840 / 3.41214, 3), "no GJ in us mode; kWh equivalent kept")
+check("total_gj" not in US["HW_kBTU"] and "total_ton_hours" not in US["HW_kBTU"] and US["HW_kBTU"]["cost"]["total"] == 354.0,
+      "heating has no ton-hours and the same kBTU cost")
+check(US["Boiler_Gas_Therms"]["unit"] == "therms" and US["Boiler_Gas_Therms"]["total"] == 72, "therm meters stay in therms")
+check(US["Main_kWh"]["total_kwh"] == 720 and US["Main_kWh"]["cost"]["total"] == 72.0, "electricity is unchanged")
+check(usby["gas"]["unit"] == "CCF" and usby["water"]["unit"] == "US gal" and usby["steam"]["unit"] == "lb"
+      and usby["thermal_cooling"]["ton_hours"] == 2320 and "gj" not in usby["thermal_cooling"], "group units follow the mode",
+      str({k: v["unit"] for k, v in usby.items()}))
+check(usby["water"]["cost"]["total"] == 102.6 and usby["water"]["cost"]["rate_per_kgal_water"] == 10.0, "group cost in US rates")
+
+fb = energy.summary(conn2, {"units": "US", "rate_per_m3_gas": 0.30, "rate_per_m3_water": 2.5, "rate_per_kg_steam": 0.05}, T0, T1, TZ)
+FB = {m["name"]: m for m in fb["meters"]}
+check(FB["Gas_Meter"]["cost"]["total"] == 69.6 and FB["Gas_Meter"]["cost"]["converted_from"] == "rate_per_m3_gas"
+      and near(FB["Gas_Meter"]["cost"]["rate_per_ccf_gas"], 0.30 * 2.83168, 1e-6), "metric gas rate converted to per CCF",
+      str(FB["Gas_Meter"]["cost"]))
+check(FB["DCW_Meter"]["cost"]["total"] == round(10260 * 0.00378541 * 2.5, 2)
+      and near(FB["DCW_Meter"]["cost"]["rate_per_kgal_water"], 2.5 * 3.78541, 1e-6), "metric water rate converted to per kgal",
+      str(FB["DCW_Meter"]["cost"]))
+check(FB["Steam_Flow"]["cost"]["total"] == round(23200 * 0.453592 * 0.05, 2)
+      and near(FB["Steam_Flow"]["cost"]["rate_per_klb_steam"], 0.05 * 453.592, 1e-6), "metric steam rate converted to per klb",
+      str(FB["Steam_Flow"]["cost"]))
+check(fb["totals"]["by_commodity"]["gas"]["cost"]["converted_from"] == "rate_per_m3_gas", "group cost says it was converted")
+hvus = energy.summary(conn2, {"units": "us", "gas_kbtu_per_m3": 36.6}, T0, T1, TZ, commodity="gas")
+HV = {m["name"]: m for m in hvus["meters"]}
+check(near(HV["Boiler_Gas_Therms"]["approx_ccf"], 7200 / 36.6 * 0.353147) and "approx_m3" not in HV["Boiler_Gas_Therms"],
+      "therms show as approximate CCF", str(HV["Boiler_Gas_Therms"].get("approx_ccf")))
+check(near(HV["Gas_Meter"]["approx_therms"], 232 * 0.366, 0.001), "CCF meters still show approximate therms", str(HV["Gas_Meter"]))
+check(hvus["totals"]["by_commodity"]["gas"]["unit"] == "CCF"
+      and near(hvus["totals"]["by_commodity"]["gas"]["total"], (232 + 7200 / 36.6) * 0.353147), "and the gas total is in CCF")
+usmd = energy.summarize(us)
+check("## Natural gas: CCF, flow in CFH" in usmd and "## Water: US gal, flow in gpm (US gal/min)" in usmd
+      and "## Steam: lb, flow in lb/h" in usmd, "summary headings in US units", usmd[:300])
+check("| Day | US gal | Occupied | After hours | Peak gpm (US gal/min) |" in usmd and "2,320.0 ton-hours" in usmd and "GJ" not in usmd,
+      "US day tables and ton-hours")
+check("$102.60 USD" in usmd and "$580.00 USD" in usmd, "USD amounts", usmd)
+eur = energy.summarize(energy.summary(conn2, {"units": "us", "currency": "eur", "rate_per_klb_steam": 25.0}, T0, T1, TZ, commodity="steam"))
+check("580.00 EUR" in eur and "$580.00" not in eur, "other currencies show the code only", eur)
+check(energy._qty(250_000.0, "US gal") == "250.0 kgal" and energy._qty(99_000.0, "US gal") == "99,000.0 US gal",
+      "large gallon totals read in kgal")
+odd = energy.summary(conn2, {"units": "imperial"}, T0, T1, TZ, commodity="water")
+check(any("Unknown units" in n for n in odd["notes"]) and odd["meters"][0]["unit"] == "m³", "unknown units fall back to metric")
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

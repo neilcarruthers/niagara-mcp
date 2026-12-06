@@ -426,6 +426,16 @@ async def check_energy(c, cj) -> None:
           "the tons rate is not counted on top of the ton-hour counter")
     ok, d = await call(c, "energy_summary", since="-3d", commodity="cooling")
     check(ok and d.get("meters") and all(m.get("service") == "cooling" for m in d["meters"]), "commodity filter", str(d)[:200])
+    import energy
+    from zoneinfo import ZoneInfo
+
+    us = energy.summary(cj, {"units": "us", "currency": "USD", "rate_per_ccf_gas": 1.25}, time.time() - 3 * 86400,
+                        time.time(), ZoneInfo("America/Edmonton"))
+    um = {m["name"]: m for m in us["meters"]}
+    check(um.get("Gas_Meter_m3", {}).get("unit") == "CCF" and um.get("DCW_Meter_m3", {}).get("unit") == "US gal"
+          and um.get("CHW_BTU_TonHr", {}).get("total_ton_hours") and "USD" in energy.summarize(us),
+          "US units: gas in CCF, water in US gallons, cooling in ton-hours, costs in USD",
+          str({k: v.get("unit") for k, v in um.items()}))
     ok, d = await call(c, "energy_summary", station="vav")
     check(ok and not d.get("meters") and "No utility meters" in d.get("note", ""), "a station with no meters says so", str(d)[:200])
     ok, d = await call(c, "building_report", days=1, save=False)
