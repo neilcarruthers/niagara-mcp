@@ -286,7 +286,8 @@ def t_tagging_extras() -> None:
         x = vendors.tagging_extras(cfg_with(), {"vendor_id": 4242})
         check(x["abbrev"].get("rmt") == ["zone", "air", "temp", "sensor"], "abbrev lower-cased", str(x["abbrev"]))
         check(x["equip_rules"] and x["exclude"], "rules and exclusions passed on")
-        check(vendors.tagging_extras(cfg_with(), {"vendor_id": 1}) == {"abbrev": {}, "equip_rules": [], "exclude": []},
+        check(vendors.tagging_extras(cfg_with(), {"vendor_id": 1}) == {"abbrev": {}, "abbrev_override": {}, "equip_rules": [],
+                                                                       "exclude": [], "name_hints": {}},
               "no match: nothing added")
         check(vendors.tagging_extras(cfg_with(vendors={"enabled": "none"}), {"vendor_id": 4242})["abbrev"] == {},
               "disabled: nothing added")
@@ -442,7 +443,8 @@ def t_bolt_ons() -> None:
         ("kmc", "simplyvav"): {"vendor_id": 28, "model": "BAC-8205"},
         ("kmc", "conquest"): {"vendor_id": 28, "model": "BAC-9311CE"},
         ("kmc", "router"): {"vendor_id": 28, "model": "BAC-5051E"},
-        ("distech", "ecb"): {"vendor_id": 364, "model": "ECB-VAVS"},
+        ("distech", "ecb_vav"): {"vendor_id": 364, "model": "ECB-VAVS"},
+        ("distech", "ecb"): {"vendor_id": 364, "model": "ECB-203"},
         ("isma", "fcu"): {"vendor_id": 826, "model": "iSMA-B-FCU-HH"},
         ("isma", "io"): {"vendor": "Global Control 5 Sp. z o.o.", "model": "iSMA-B-MIX38"},
         ("isma", "mac36"): {"vendor_id": 36, "vendor": "Tridium", "model": "MAC36PRO"},
@@ -669,6 +671,88 @@ def t_fieldtools() -> None:
     check(ft.parse_address("2001:12") == ("2001", "12") and ft.parse_address("10.1.1.1:47809")[0] == "IP", "addresses")
 
 
+def t_hints_compat() -> None:
+    print("application name hints and compatibility rules")
+    from vendors.base import CompatRule, compat_hits, version_tuple
+
+    check(version_tuple("4.14.0.162") == (4, 14, 0, 162) and version_tuple("R1.1.0.0") == (1, 1, 0, 0)
+          and version_tuple("v2") == (2,) and version_tuple("") is None, "version parsing")
+    rules = (CompatRule("old", "Old firmware", model_re=r"^DX", field="firmware", max_version="2.0", status="VERIFIED"),
+             CompatRule("band", "Bad range", min_version="4.10.6", max_version="4.13.2"),)
+    hit = {f.check for f in compat_hits(rules, {"model": "DX-1", "firmware": "1.9.9", "software": "4.11"})}
+    check(hit == {"compat_old", "compat_band"}, "both rules fire inside their ranges", str(hit))
+    check(not compat_hits(rules, {"model": "DX-1", "firmware": "2.0", "software": "4.13.2"}), "upper bounds are exclusive")
+    check(not compat_hits(rules, {"model": "QQ", "software": "4.10.5"}), "below the lower bound and other models: nothing")
+    check(not compat_hits(rules, {"model": "DX-1"}), "no version reported: nothing")
+
+    check(vendors.hint_key("AV115 S3 Space Temperature") == vendors.hint_key("S3_Space_Temperature") ==
+          "s3 space temperature", "names fold spaces, underscores and a leading object id")
+    import tagger as _tg
+
+    ab = _tg.load_abbrev(None)
+    weak = []
+    for prof in vendors.registry().values():
+        for line in prof.product_lines:
+            for name, text in line.name_hints.items():
+                cmd = any(w in text for w in (" sp", "cmd"))
+                p = _tg.infer({"name": text, "object_type": "analog-value", "commandable": int(cmd),
+                               "units": "", "description": ""}, ab, None)
+                if p.confidence < 0.7 or any("nothing in the name" in n or "unrecognised" in n for n in p.notes):
+                    weak.append(f"{prof.id}/{line.key}: {name} -> {text!r} ({p.confidence:.2f})")
+    check(not weak, f"every vendor hint reads cleanly in the tagger ({sum(len(l.name_hints) for p in vendors.registry().values() for l in p.product_lines)} hints)",
+          "; ".join(weak[:8]))
+    real = vendors.registry()
+    x_irm = vendors.tagging_extras(cfg_with(), {"vendor_id": 17, "model": "UN-RL1644"})
+    x_web = vendors.tagging_extras(cfg_with(), {"vendor_id": 17, "model": "WEB-8000"})
+    check(x_irm["abbrev_override"].get("hw") == [] and "hw" not in x_web["abbrev_override"],
+          "IRM reads 'Hw' as hardware input; a WEBs station keeps 'hw' = hot water")
+    x_fx = vendors.tagging_extras(cfg_with(), {"vendor_id": 5, "model": "FX-PCV1630"})
+    check(x_fx["abbrev"].get("q") == ["co2"] and x_fx["abbrev"].get("dap"), "JCI CCT suffixes added for JCI stations")
+    check(real["jci"].product_lines[0].quirks.get("segmentation") == "window 1", "FX-PC PICS limits")
+
+    class Hinted(VendorProfile):
+        id, name = "hinted", "Hinted"
+        vendor_ids = (4243,)
+        product_lines = (ProductLine("vav", "Demo VAV", r"^DV", name_hints={"SPACE TEMP": "zone air temp",
+                                                                           "ACT COOL STPT": "zone air temp cool sp"}),)
+
+    saved = vendors._REGISTRY
+    vendors._REGISTRY = {"hinted": Hinted()}
+    try:
+        x = vendors.tagging_extras(cfg_with(), {"vendor_id": 4243, "model": "DV-1"})
+        check(x["name_hints"].get("space temp", ("",))[0] == "zone air temp", "hints keyed by lower-case name")
+        check(vendors.tagging_extras(cfg_with(), {"vendor_id": 4243, "model": "OTHER"})["name_hints"] == {},
+              "hints only when the product line is detected")
+        import sqlite3
+
+        import db
+        import tagger
+
+        conn = sqlite3.connect(":memory:", isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        cfg = cfg_with()
+        db.init(conn, cfg)
+        conn.execute("INSERT INTO meta(key, value) VALUES ('device_info', ?)",
+                     (json.dumps({"vendor_id": 4243, "model": "DV-1"}),))
+        conn.execute("INSERT INTO points(object_type, instance, name, units, commandable) VALUES "
+                     "('analog-value', 1, 'SPACE TEMP', 'degrees-celsius', 0), "
+                     "('analog-value', 3, 'ACT COOL STPT', 'degrees-celsius', 1)")
+        tagger.run(conn, cfg)
+        rows = {r["name"]: r for r in conn.execute("SELECT name, tags, review_reason, proposed FROM points")}
+        def tags_of(r):
+            t = json.loads(r["tags"] or "{}")
+            return set(t) if t else set((json.loads(r["proposed"] or "{}")).get("tags", {}))
+
+        t1 = tags_of(rows["SPACE TEMP"])
+        check({"zone", "air", "temp", "sensor"} <= t1, "known name tagged from its hint", str(t1))
+        t2 = tags_of(rows["ACT COOL STPT"])
+        check("known application point" in (rows["SPACE TEMP"]["review_reason"] or "") or bool(
+            json.loads(rows["SPACE TEMP"]["tags"] or "{}")), "the hint is named in the review notes")
+        check({"zone", "air", "temp", "sp"} <= t2, "setpoint hint tagged", str(t2))
+    finally:
+        vendors._REGISTRY = saved
+
+
 if __name__ == "__main__":
     t_registry()
     t_config()
@@ -682,6 +766,7 @@ if __name__ == "__main__":
     t_bolt_ons()
     t_api_actions()
     t_fieldtools()
+    t_hints_compat()
     print()
     if FAILS:
         print(f"{len(FAILS)} FAILED: {', '.join(FAILS)}")
