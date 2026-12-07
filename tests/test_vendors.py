@@ -425,12 +425,14 @@ def t_http() -> None:
             check("NO_SUCH_VAR_XYZ" in exc.message, "missing env var -> config error")
 
 
-# ------------------------------------------------------------------ the six bolt-ons
+# ------------------------------------------------------------------ the bolt-ons
 def t_bolt_ons() -> None:
     print("vendor bolt-ons")
     reg = vendors.registry()
-    check(set(reg) == {"distech", "honeywell", "isma", "jci", "kmc", "phoenix"}, "six bolt-ons", str(set(reg)))
-    want = {"honeywell": 17, "jci": 5, "kmc": 28, "distech": 364, "isma": 826, "phoenix": 226}
+    check(set(reg) == {"alc", "delta", "distech", "honeywell", "isma", "jci", "kmc", "phoenix", "reliable", "schneider",
+                       "siemens", "trane"}, "twelve bolt-ons", str(set(reg)))
+    want = {"honeywell": 17, "jci": 5, "kmc": 28, "distech": 364, "isma": 826, "phoenix": 226, "delta": 8,
+            "reliable": 35, "alc": 24, "trane": 2, "siemens": 7, "schneider": 10}
     for pid, vid in want.items():
         check(vid in reg[pid].vendor_ids, f"{pid}: vendor ID {vid} (ASHRAE list)")
     check(36 not in {v for p in reg.values() for v in p.vendor_ids}, "nobody claims Tridium (36)")
@@ -494,6 +496,246 @@ def t_bolt_ons() -> None:
     check(q["max_apdu"] == 206 and q["priorities"][8], "Spyder line quirks merge with the profile's priorities")
     check(reg["jci"].quirks["priorities"][15] == "scheduling", "JCI priority table")
     check(reg["kmc"].quirks["priorities"][16].startswith("KMC Commander"), "KMC Commander priorities")
+
+
+def t_bolt_ons_v16() -> None:
+    print("vendor bolt-ons (v1.6)")
+    reg = vendors.registry()
+    det = {
+        ("jci", "metasys_engine"): [{"vendor_id": 5, "model": "MS-NAE5510-3"}, {"vendor_id": 5, "model": "M4-SNE22000-0"},
+                                    {"vendor_id": 5, "model": "F4-SNC25150-0"}],
+        ("jci", "metasys_field"): [{"vendor_id": 5, "model": "M4-CGE09090-0"}, {"vendor_id": 5, "model": "MS-VMA1630-0"},
+                                   {"vendor_id": 5, "model": "F4-CGM09090-0"}, {"vendor_id": 5, "model": "M4-CCE09090-0"}],
+        ("jci", "tec3000"): [{"vendor_id": 5, "model": "TEC3630-00-000"}],
+        ("delta", "ezv"): [{"vendor_id": 8, "model": "eZV-440"}, {"vendor_id": 8, "model": "eZVP-440"}],
+        ("delta", "ez"): [{"vendor_id": 8, "model": m} for m in ("eZ-440R4-230", "eZFC-424R4-24", "eZP-440R4-230",
+                                                                "eZFCP-424R4-24")],
+        ("delta", "o3hub"): [{"vendor_id": 8, "model": "O3-HUB2"}],
+        ("delta", "o3din"): [{"vendor_id": 8, "model": "O3-DIN-CPU"}],
+        ("delta", "o3"): [{"vendor_id": 8, "model": "O3"}],
+        ("delta", "red5"): [{"vendor_id": 8, "model": "Red5-PLUS-1180"}],
+        ("delta", "entelibus"): [{"vendor_id": 8, "model": "eBCON-2"}],
+        ("delta", "dsc"): [{"vendor_id": 8, "model": m} for m in ("DSC-R1616E", "DAC-1146", "DAC-T305")],
+        ("delta", "dns"): [{"vendor": "Delta Controls", "model": "DNS-14"}],
+        ("delta", "ezntw"): [{"vendor_id": 8, "model": "eZNTW-E868"}],
+        ("delta", "eznt"): [{"vendor_id": 8, "model": "eZNT-T100"}],
+        ("delta", "dvc"): [{"vendor_id": 8, "model": "DVC-V322"}, {"vendor_id": 8, "model": "DFC-304R3-240"}],
+        ("delta", "dlc"): [{"vendor_id": 8, "model": "DLC-G1212"}],
+        ("delta", "asm"): [{"vendor_id": 8, "model": "ASM-24E"}],
+        ("reliable", "proweb"): [{"vendor_id": 35, "model": "MACH-ProWebSys"}],
+        ("reliable", "prosys"): [{"vendor_id": 35, "model": "MP-S-H"}],
+        ("reliable", "prozone"): [{"vendor_id": 35, "model": "MPZ-44"}],
+        ("reliable", "rcflexair"): [{"vendor_id": 35, "model": "RCFA-M"}],
+        ("reliable", "rcflexone"): [{"vendor_id": 35, "model": "RCFO-M-444"}],
+        ("reliable", "proview"): [{"vendor": "Reliable Controls Corporation", "model": "MACH-ProView"}],
+        ("reliable", "proair"): [{"vendor_id": 35, "model": "MPA"}],
+        ("reliable", "ssc"): [{"vendor_id": 35, "model": "SSC2-44"}],
+        ("reliable", "pro12"): [{"vendor_id": 35, "model": "MP1-H"}],
+    }
+    for (pid, line, *_), infos in [*det.items(), *V16_EXTRA_DETECT.items()]:
+        if pid not in reg:
+            check(False, f"bolt-on {pid} registered")
+            continue
+        for info in infos:
+            d = vendors.detect(info)
+            got = (d[0]["id"], d[0]["line"].key if d[0]["line"] else None) if d else None
+            check(got == (pid, line), f"detect {info.get('model')} -> {pid}/{line}", str(got))
+    check(vendors.detect({"vendor_id": 402}) == [], "Delta: 402 not claimed")
+    check(vendors.detect({"vendor_id": 378, "vendor": "Schneider Elektronik GmbH"}) == [],
+          "Schneider Elektronik (378) is not Schneider Electric")
+    check([d["id"] for d in vendors.detect({"vendor_id": 35, "model": "MP-C"})] == ["reliable"],
+          "a claimed vendor ID drops model-only matches from other vendors")
+    ids = [v for p in reg.values() for v in p.vendor_ids]
+    check(len(ids) == len(set(ids)), "every vendor ID claimed by one bolt-on only")
+    check(vendors.detect({"vendor_id": 435, "vendor": "Delta Electronics, Inc.", "model": "DVP"}) == [],
+          "Delta Electronics is not Delta Controls")
+    check(vendors.resolve("metasys") == "jci" and vendors.resolve("Metasys") == "jci", "alias metasys -> jci",
+          str(vendors.resolve("metasys")))
+    # compat + network examples from the builders
+    hits = {f.check for f in reg["delta"].compat_findings({"model": "O3-EDGE-02", "software": "4.17.0.1021"})}
+    check(reg["delta"].compat_findings({"model": "O3-HUB2", "software": "1.6.13"}) == [],
+          "Delta: O3 Hub 2 (own 1.x firmware line) is outside the O3 table")
+    check({"compat_o3_416", "compat_o3_no_downgrade"} <= hits, "Delta: O3 firmware compat", str(hits))
+    hits = {f.check for f in reg["reliable"].compat_findings({"model": "MACH-ProCom", "firmware": "7.2"})}
+    check("compat_host_mpa_alarms" in hits, "Reliable: host fw for MPA alarms", str(hits))
+    n = {f.check for f in reg["delta"].network_notes([{"address": "5:6", "device_instance": 10207}])}
+    check("dna_off" in n, "Delta: DNA off flagged", str(n))
+    n = {f.check for f in reg["reliable"].network_notes([{"address": "101:5", "device_instance": 1005},
+                                                         {"address": "101:7", "device_instance": 7777}])}
+    check("default_numbering" in n, "Reliable: off-pattern instance flagged", str(n))
+
+
+V16_EXTRA_DETECT: dict = {
+    ("alc", "optiflex_bc"): [{"vendor_id": 24, "vendor": "Automated Logic", "model": "OF1628-NR"}],
+    ("alc", "optiflex_integrator"): [{"vendor_id": 24, "model": "G5CE"}, {"vendor_id": 24, "model": "OFHI-A"}],
+    ("alc", "g5re"): [{"vendor_id": 24, "model": "G5RE"}],
+    ("alc", "optiflex_e2"): [{"vendor_id": 24, "model": "OF342-E2"}, {"vendor_id": 24, "model": "OF683T-E2"}],
+    ("alc", "zn"): [{"vendor_id": 24, "model": "ZN341A"}],
+    ("alc", "se"): [{"vendor_id": 24, "model": "SE6104a"}],
+    ("alc", "me_lgr"): [{"vendor_id": 24, "model": "ME812U-E"}, {"vendor_id": 24, "model": "LGR250"}],
+    ("alc", "carrier_vav_zone2"): [{"vendor_id": 16, "vendor": "Carrier", "model": "OPN-VAVB3-02"}],
+    ("alc", "carrier_ivu"): [{"model": "TV-MPCXP1628"}],
+    ("trane", "uc600"): [{"vendor_id": 2, "vendor": "The Trane Company", "model": "UC600"}],
+    ("trane", "uc400"): [{"vendor_id": 2, "model": "Tracer UC400"}],
+    ("trane", "uc210"): [{"vendor_id": 2, "model": "UC210"}],
+    ("trane", "uc800"): [{"vendor_id": 2, "model": "UC800"}],
+    ("trane", "sc"): [{"vendor_id": 2, "model": "Tracer SC+"}, {"vendor": "Trane U.S. Inc.", "model": "Tracer SC"},
+                      {"vendor_id": 2, "model": "Tracer Ensemble"}],
+    ("trane", "symbio800"): [{"vendor_id": 2, "model": "Symbio 800"}],
+    ("trane", "symbio700"): [{"vendor_id": 2, "model": "Symbio 700"}],
+    ("trane", "symbio400_500"): [{"vendor_id": 2, "model": "Symbio 500"}, {"vendor_id": 2, "model": "Symbio 400-B"}],
+    ("trane", "symbio210"): [{"vendor_id": 2, "model": "Symbio 210e"}],
+    ("trane", "bci"): [{"vendor_id": 2, "model": "BCI2-R"}],
+    ("siemens", "pxc_new"): [{"vendor_id": 7, "model": "PXC7.E400L"}, {"vendor_id": 7, "model": "PXC4.M16S"},
+                             {"vendor_id": 7, "model": "PXC5.E003"}],
+    ("siemens", "pxc_a"): [{"vendor_id": 7, "model": "PXC7.E400.A"}, {"vendor_id": 9, "model": "PXC4.E16.A"}],
+    ("siemens", "pxc3_dxr2"): [{"vendor_id": 7, "model": m} for m in ("DXR2.M09T", "PXC3.E75A", "DXR1.E10PL-112")],
+    ("siemens", "desigo_px"): [{"vendor_id": 7, "model": m} for m in ("PXC36-E.D", "PXC128-E.D", "PXC22.D")],
+    ("siemens", "apogee_pxc"): [{"vendor_id": 313, "vendor": "Siemens Industry, Inc.", "model": "PXC24.2-UCM.A"},
+                                {"vendor": "Siemens Industry, Inc.", "model": "PXC-36"},
+                                {"vendor_id": 313, "model": "PXC Modular"},
+                                {"vendor_id": 7, "vendor": "Siemens BAU", "model": "Siemens BACnet EMEC"}],
+    ("siemens", "apogee_tec"): [{"vendor_id": 313, "model": "BACnet PTEC"}, {"model": "PTEC"}],
+    ("siemens", "desigo_cc"): [{"vendor_id": 7, "model": "Desigo CC"}],
+    ("siemens", None): [{"vendor_id": 22}, {"vendor": "Siemens Building Technologies"}],
+    ("schneider", "as"): [{"vendor_id": 10, "model": "AS-P-NL"}, {"vendor_id": 10, "model": "AS-B-24H"}],
+    ("schneider", "server"): [{"vendor_id": 10, "model": "Enterprise Server"}],
+    ("schneider", "mprp"): [{"vendor_id": 10, "model": m} for m in ("MP-C-24A-M", "MP-V-7A", "RP-C-16B")]
+                           + [{"model": "MP-C-24A"}],
+    ("schneider", "mnb"): [{"model": "MNB-1000"}, {"vendor_id": 10, "model": "MNB-300"}],
+    ("schneider", "se8000"): [{"model": "SE8300A5B00"}, {"vendor_id": 140, "model": "SE8300A5B00"}],
+    ("schneider", "ipio"): [{"vendor_id": 10, "model": "IP-IO-UIO10"}],
+    ("schneider", "b3"): [{"vendor_id": 10, "model": "b3920"}, {"vendor_id": 10, "model": "bCX4040"}],
+    ("schneider", "trc"): [{"vendor_id": 10, "model": "SXWTRC8500"}],
+    ("schneider", "building_expert"): [{"vendor_id": 335, "model": "MPM"}],
+    ("schneider", None): [{"vendor": "Schneider Electric"}, {"vendor_id": 19}],
+    ("jci", "tec3000"): [{"vendor_id": 5, "model": "TEC3000"}, {"vendor_id": 5, "model": "TEC3630-00-000"}],
+    ("reliable", "prosys"): [{"vendor_id": 35, "model": "MP-C"}, {"vendor_id": 35, "model": "MP-S-H"}],
+    ("phoenix", "empro"): [{"vendor_id": 226, "model": "EMpro"}],
+    ("honeywell", "spyder"): [{"vendor_id": 17, "model": "CP-UB6438S"}],
+    ("honeywell", "irm"): [{"vendor_id": 17, "model": "Spyder Model 7 VAV"}, {"vendor_id": 17, "model": "UNI-RS0844TSB24NM"}],
+    ("honeywell", None): [{"vendor_id": 17, "model": "Optimizer Unitary"}],
+    ("kmc", "conquest_flexstat"): [{"vendor_id": 28, "model": "BAC-190236CW"}],
+    ("alc", "zn", "r4"): [{"vendor_id": 24, "model": "ZN141A"}, {"model": "ZN253"}],
+    ("alc", "se", "r4"): [{"vendor_id": 24, "model": "SE563a"}],
+    ("alc", "carrier_ivu", "r4"): [{"model": "XT-LB"}, {"model": "TV-UC561"}],
+    ("alc", "carrier_opn"): [{"model": "OPN-UPC"}],
+    ("alc", "rc_portal"): [{"vendor_id": 24, "model": "RC642D"}],
+    ("alc", "optiflex_bc", "r4"): [{"vendor_id": 24, "model": "OFBBC-NR"}],
+    ("trane", "bcu"): [{"vendor_id": 2, "model": "Tracer Building Control Unit"}],
+    ("trane", None): [{"vendor_id": 2, "model": "800"}],
+    ("jci", "metasys_oas"): [{"vendor_id": 5, "model": "M4-OASSTD-0"}, {"model": "M4-OASMIN-0"}],
+    ("jci", "fx_supervisor"): [{"vendor_id": 5, "model": "FX-SL000-0"}],
+    ("jci", "metasys_engine"): [{"vendor_id": 5, "model": "MS-NAE5520-3E"}],
+}
+
+
+def t_alc_trane() -> None:
+    print("ALC and Trane behaviour")
+    reg = vendors.registry()
+    if not {"alc", "trane"} <= set(reg):
+        check(False, "alc and trane registered")
+        return
+    check(vendors.detect({"vendor_id": 16, "vendor": "Carrier"}) == [], "bare Carrier (16) matches nothing")
+    check(vendors.detect({"vendor_id": 24, "vendor": "Automated Logic Corporation", "model": "WebCTRL"})[0]["id"] == "alc",
+          "WebCTRL by vendor name")
+    tr = reg["trane"]
+    line = {ln.key: ln for ln in tr.product_lines}
+    q6, q4 = tr.line_quirks(line["uc600"]), tr.line_quirks(line["uc400"])
+    check(q6.get("skip_trend_logs") is True and q6.get("write_refresh_s") is None, "Trane UC600: skip trend logs, no refresh claim")
+    for key in ("symbio400_500", "symbio700"):
+        lq = tr.line_quirks(line[key])
+        check(lq.get("write_refresh_s") == 900 and lq.get("write_note"), f"Trane {key}: 15 min refresh, scoped note")
+    check(tr.line_quirks(line["symbio800"]).get("write_refresh_s") is None, "Trane Symbio 800: no refresh claim")
+    check(not q4.get("skip_trend_logs"), "Trane UC400 keeps trend logs")
+    n = {f.check for f in tr.network_notes([{"address": "5000:0", "device_instance": 5, "model": "UC600"}])}
+    check({"trane_mac0", "trane_network_number"} <= n, "Trane: MAC 0 and network number > 4190", str(n))
+    n = {f.check for f in tr.network_notes([{"address": "1:38", "device_instance": 211038}])}
+    check("trane_legacy_sc_ids" in n, "Trane: legacy SC instance pattern", str(n))
+    check(tr.network_notes([{"address": "11:1", "device_instance": 11001}]) == [], "Trane: clean device, no note")
+    hits = {f.check for f in tr.compat_findings({"model": "UC400", "firmware": "8.0"})}
+    check("compat_tu_discovery" in hits, "Trane: TU discovery needs 8.6+", str(hits))
+    # the poller reads the quirk from the stored device identity
+    import sqlite3
+    from types import SimpleNamespace
+
+    from poller import Poller
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+    cfg = _deep_merge(DEFAULTS, {})
+    for model, want in (("UC600", True), ("Tracer UC400", None)):
+        conn.execute("INSERT OR REPLACE INTO meta VALUES ('device_info', ?)",
+                     (json.dumps({"vendor_id": 2, "vendor": "Trane", "model": model}),))
+        got = Poller._vendor_quirk(SimpleNamespace(conn=conn, cfg=cfg), "skip_trend_logs")
+        check(got is want, f"poller: skip_trend_logs for {model} is {want}", str(got))
+    hits = {f.check for f in reg["isma"].compat_findings({"model": "iSMA-B-MAC36NL-RS", "software": "4.12.2.16"})}
+    check("compat_mac36nl_last" in hits, "iSMA: MAC36NL end-of-life notice at any Niagara version", str(hits))
+    ctx = CheckContext(points=[], current={}, info={"model": "MAC36NL"}, cfg=None)
+    check(any(x.check == "compat_mac36nl_last" for x in reg["isma"].checks(ctx)), "iSMA: MAC36NL notice with no version")
+    dq = reg["distech"].line_quirks(next(ln for ln in reg["distech"].product_lines if ln.key == "ecb_vav"))
+    check(14 in dq["priorities"] and "priority 14" in dq["write_note"], "Distech ECB-VAV: priority 14 and the write note")
+    hits = {f.check for f in reg["jci"].compat_findings({"model": "MS-NAE5520-3E", "firmware": "12.0.0.1"})}
+    check("compat_nae55_3_last" in hits, "JCI: E-suffixed NAE55 model strings reach the version rules", str(hits))
+    check(reg["jci"].compat_findings({"model": "MS-NAE5510-30", "firmware": "12.0.0.1"}) == [], "JCI: -30 is not -3")
+    k = reg["kmc"]
+    check(not any(f.check == "compat_niagara_mode" for f in k.compat_findings({"model": "BAC-9311ACE", "firmware": "R1.0.0.0"})),
+          "KMC: Gen6 Conquest does not trip the Gen5 Niagara-mode rule")
+    check(any(f.check == "compat_niagara_mode" for f in k.compat_findings({"model": "BAC-9311CE", "firmware": "R1.1.0.0"})),
+          "KMC: Gen5 Conquest below R1.2.0.9 gets the note")
+    sch, sie = reg["schneider"], reg["siemens"]
+    check(any(f.check == "compat_mnb_bo_override" for f in sch.compat_findings({"model": "MNB-300", "firmware": "1.420"}))
+          and sch.compat_findings({"model": "MNB-300", "firmware": "1.424"}) == [], "Schneider MNB: BO override bug by firmware")
+    tq = sch.line_quirks(next(ln for ln in sch.product_lines if ln.key == "trc"))
+    check(tq.get("write_note") and {1, 2, 3} <= set(tq["priorities"]), "Schneider SXWTRC: EEPROM write note, priorities 1-3")
+    aq = sie.line_quirks(next(ln for ln in sie.product_lines if ln.key == "apogee_pxc"))
+    check(all(k in aq["priorities"] for k in (8, 10, 12, 14, 16)), "Siemens APOGEE: default priority map", str(sorted(aq["priorities"])))
+    n = sie.network_notes([{"address": "10.0.0.7", "device_instance": 7, "vendor": "Siemens BAU", "model": "Siemens BACnet EMEC"}])
+    check(any(f.check == "apogee_port" and f.status == "UNVERIFIED" for f in n), "Siemens APOGEE: port note, unverified")
+    check(vendors.detect({"vendor_id": 24, "model": "SE6104a"})[0]["id"] == "alc", "ALC SE6104a is not a Schneider SE8000")
+    for m in ("SE8350", "SE7600", "800", "210e", "OPNSENSE"):
+        check(not any(d["id"] in ("alc", "trane") for d in vendors.detect({"model": m})), f"{m} alone is not ALC or Trane")
+    # review fixes
+    from vendors.base import version_tuple
+    check(version_tuple("MACH-Pro2 8.26.3") == (8, 26, 3) and version_tuple("R1.2.0.9") == (1, 2, 0, 9)
+          and version_tuple("7") == (7,), "version parsing prefers the dotted number")
+    for info in ({"vendor_id": 500, "model": "UC600"}, {"vendor_id": 500, "model": "TEC"}, {"vendor_id": 500, "model": "MPA"},
+                 {"vendor_id": 500, "model": "EBO"}):
+        check(vendors.detect(info) == [], f"foreign vendor ID with model {info['model']} matches nothing", str(vendors.detect(info)))
+    check([d["id"] for d in vendors.detect({"vendor": "Honeywell", "model": "UC600"})] == ["honeywell"],
+          "a vendor-name match drops another vendor's model-only match")
+    check([d["id"] for d in vendors.detect({"vendor": "Johnson Controls", "model": "TEC"})] == ["jci"], "JCI name + TEC stays JCI")
+    cfg2 = _deep_merge(DEFAULTS, {"vendors": {"enabled": ["metasys", "jci", "FX"]}})
+    check(len(vendors.active(cfg2, {})) == 1, "aliases of one bolt-on enable it once", str(len(vendors.active(cfg2, {}))))
+    sc = reg["trane"].compat_findings({"model": "Tracer SC+", "firmware": "5.5.1", "software": "5.5.1"})
+    check(len(sc) == len({f.message.split(" (reports ")[0] for f in sc}) and sc, "Trane SC+: a two-property rule reports once")
+    bad = [f"{pid}/{r.key}" for pid, p in reg.items() for r in p.compat if r.status == "UNVERIFIED" and r.level != "info"]
+    check(not bad, "unverified version rules are info level", str(bad))
+    for pid in ("siemens", "alc"):
+        pr = reg[pid]
+        ctx = CheckContext(points=[{"id": 1, "name": "CTLR ADDRESS", "object_type": "analog-value", "instance": 1},
+                                   {"id": 2, "name": "APPLICATION", "object_type": "analog-value", "instance": 2},
+                                   {"id": 3, "name": "spt_status", "object_type": "multi-state-value", "instance": 3}],
+                           current={1: {"value": float("inf")}, 2: {"value": float("inf")}, 3: {"value": float("inf")}},
+                           info={}, cfg=None)
+        try:
+            pr.checks(ctx)
+            ok = True
+        except Exception as exc:  # noqa: BLE001
+            ok = str(exc)
+        check(ok is True, f"{pid}: checks survive a non-finite value", str(ok))
+    check(reg["jci"].quirks.get("priority_advice") and reg["reliable"].quirks.get("priority_advice"),
+          "JCI and Reliable give their own priority advice")
+    rq = reg["reliable"].quirks["priorities"]
+    check(all(k in rq for k in (1, 6, 8, 9, 10)), "Reliable: sourced priority table (1, 6, 8, 9, 10)", str(sorted(rq)))
+    alc = reg["alc"]
+    pts = [{"id": 1, "name": "spt_status", "object_type": "multi-state-value", "instance": 1},
+           {"id": 2, "name": "spt_fail", "object_type": "binary-value", "instance": 2}]
+    ctx = CheckContext(points=pts, current={1: {"value": 6}, 2: {"value": 1}}, info={}, cfg=None)
+    f = {x.check for x in alc.checks(ctx) + vendor_common.health(alc, ctx)}
+    check({"alc_locked_spt", "health_spt_fail"} <= f, "ALC: locked SPT and SPT failure", str(f))
+    n = {x.check for x in alc.network_notes([{"address": "3:0", "device_instance": 1, "model": "OPN-VAVB3-02"}])}
+    check("carrier_vav_mac00" in n, "Carrier VAV at MAC 0", str(n))
 
 
 class _Pxc(BaseHTTPRequestHandler):
@@ -764,6 +1006,8 @@ if __name__ == "__main__":
     t_guides()
     t_http()
     t_bolt_ons()
+    t_bolt_ons_v16()
+    t_alc_trane()
     t_api_actions()
     t_fieldtools()
     t_hints_compat()

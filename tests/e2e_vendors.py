@@ -169,8 +169,9 @@ async def main() -> int:
             check(any(a["name"] == "info" for a in act[0].get("api_actions", [])) if act else False,
                   "vendor_info lists the REST actions")
             ok, d = await call(c, "vendor_guide")
-            check(ok and {b["id"] for b in d["bolt_ons"]} == {"distech", "honeywell", "isma", "jci", "kmc", "phoenix"},
-                  "vendor_guide lists the six bolt-ons", str(d)[:200])
+            check(ok and {b["id"] for b in d["bolt_ons"]} == {"alc", "delta", "distech", "honeywell", "isma", "jci", "kmc",
+                                                            "phoenix", "reliable", "schneider", "siemens", "trane"},
+                  "vendor_guide lists the twelve bolt-ons", str(d)[:200])
             ok, d = await call(c, "vendor_guide", vendor="distech")
             check(ok and "Addressing and MS/TP" in d["topics"] and d["overview"], "guide topics and overview", str(d)[:200])
             ok, d = await call(c, "vendor_guide", vendor="Distech", topic="ms/tp")
@@ -218,6 +219,7 @@ async def main() -> int:
             check(ok and dev.get("device_instance") == 364005 and dev.get("bolt_on") == "distech"
                   and dev.get("product_line", "").startswith("ECLYPSE"), "network_scan finds the device and its bolt-on",
                   str(d)[:400])
+            check(dev.get("firmware") == "1.20.21000.1", "network_scan reads the device's firmware revision", str(dev))
             t0 = time.time()
             scan = asyncio.create_task(call(c, "network_scan", target="127.0.0.1:47899", timeout_s=8))
             await asyncio.sleep(1.5)
@@ -277,8 +279,13 @@ async def main() -> int:
             check(not ok and "404" in d, "a path the firmware lacks gives a clear 404", d)
             ok, d = await call(c, "vendor_api", vendor="distech", action="info", params={"x": 1})
             check(not ok and "Unknown parameter" in d, "unknown parameter refused", d)
-            ok, d = await call(c, "vendor_api", vendor="jci")
+            ok, d = await call(c, "vendor_api", vendor="kmc")
             check(not ok and "no web API" in d, "bolt-on without an API says so", d)
+            ok, d = await call(c, "vendor_api", vendor="metasys")
+            check(ok and d["vendor"].startswith("Johnson Controls") and len(d["actions"]) == 5,
+                  "the metasys alias lists the Johnson Controls REST actions", str(d)[:200])
+            ok, d = await call(c, "vendor_api", vendor="metasys", action="equipment")
+            check(not ok and "No API set up" in d, "Metasys API unconfigured says what to add", d)
             ok, d = await call(c, "vendor_api", vendor="phoenix", action="read_variables", params={"paths": ["A"]})
             check(not ok and "No API set up" in d, "unconfigured API says what to add", d)
     finally:
