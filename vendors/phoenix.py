@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .base import ApiAction, ApiError, HttpApi, ProductLine, VendorProfile
+from .base import ApiAction, ApiError, Finding, HttpApi, ProductLine, VendorProfile
 
 PXC = "/_pxc_api"
 
@@ -59,12 +59,14 @@ class Phoenix(VendorProfile):
     product_lines = (
         ProductLine("ilc_bi", "ILC 2050 BI / ILC 2250 BI (Niagara 4 controller on Inline I/O)", r"\bILC\s?2[02]50\s?BI",
                     role="supervisor", niagara=True,
-                    notes="Engineered in Workbench/Emalytics, not PC Worx. MS/TP on COM1/COM2 only. Inline I/O through "
-                          "the SysMikScaIo driver. USB service page http://172.16.0.10:8080.", status="VERIFIED"),
+                    notes="Engineered in Workbench/Emalytics, not PC Worx. B-BC with full COV (BTL-31019, 4.10.4.34). "
+                          "MS/TP on COM1/COM2 only. Inline I/O through the SysMikScaIo driver. USB service page "
+                          "http://172.16.0.10:8080.", status="VERIFIED"),
         ProductLine("catan", "CATAN C1 modular building controller", r"\bCATAN\b", status="VERIFIED",
                     notes="No BTL listing found; Niagara licence SKUs NC4-CATAN-xxx."),
         ProductLine("empro", "EMpro energy meter", r"\bEEM-MA\d", role="sensor", status="VERIFIED",
-                    notes="B-ASC energy meter."),
+                    notes="B-ASC energy meter (BTL-31504, firmware 2.0.0) with COV; at most 4 COV subscriptions per AI. "
+                          "Ships at device instance 4194303, which must be changed."),
     )
     quirks = {"note": "As Niagara stations, ILC BI controllers behave like any JACE on BACnet; APDU and segmentation "
                       "are not published."}
@@ -84,6 +86,15 @@ class Phoenix(VendorProfile):
         "PLCnext Info Center: REST data interface, OPC UA server",
         "PLCnext Community forum (BACnet roadmap answers)",
     )
+
+
+    def network_notes(self, devices: list[dict]) -> list[Finding]:
+        raw = [d["address"] for d in devices if int(d["device_instance"]) == 4194303]
+        if not raw:
+            return []
+        return [Finding("warn", "empro_default_instance", "Phoenix device(s) at instance 4194303: EMpro meters ship "
+                        "at this value and it must be changed (it is also BACnet's 'unset' wildcard).", raw,
+                        "Give each meter a unique instance in its web page or tool.", status="VERIFIED")]
 
 
 PROFILE = Phoenix()

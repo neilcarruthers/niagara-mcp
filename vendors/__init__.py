@@ -117,16 +117,32 @@ def validate(cfg: Any) -> str | None:
     return None
 
 
+def hint_key(name: str) -> str:
+    """'S3_Space_Temperature', 's3 space temperature', 'AV115 S3 Space Temperature' -> one key.
+
+    Vendor manuals mix spaces and underscores, and some list names with the object id in front.
+    """
+    s = re.sub(r"^(AI|AO|AV|BI|BO|BV|MSI|MSO|MSV|MI|MO|MV)\d+\s+", "", str(name or "").strip(), flags=re.I)
+    return re.sub(r"[\s_\-]+", " ", s).strip().lower()
+
+
 def tagging_extras(cfg: Any, info: dict | None) -> dict:
     """Abbreviations, equipment rules and exclusions contributed by the station's bolt-ons."""
     abbrev: dict[str, list[str]] = {}
     rules: list[dict] = []
     exclude: list[dict] = []
-    for prof, _line, _why in active(cfg, info):
+    hints: dict[str, tuple[str, str]] = {}
+    override: dict[str, list[str]] = {}
+    for prof, line, _why in active(cfg, info):
         abbrev.update({k.lower(): list(v) for k, v in prof.abbrev.items()})
         rules += [dict(r) for r in prof.equip_rules]
         exclude += [dict(e) for e in prof.exclude]
-    return {"abbrev": abbrev, "equip_rules": rules, "exclude": exclude}
+        if line is not None:
+            override.update({k.lower(): list(v) for k, v in line.abbrev.items()})
+            for name, text in line.name_hints.items():
+                hints[hint_key(name)] = (text, f"{prof.name}: {line.name}")
+    return {"abbrev": abbrev, "abbrev_override": override, "equip_rules": rules, "exclude": exclude,
+            "name_hints": hints}
 
 
 def api_client(cfg: Any, prof: VendorProfile) -> HttpApi:

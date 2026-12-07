@@ -37,6 +37,63 @@ class ProductLine:
     quirks: dict = field(default_factory=dict)  # overrides the profile's quirks for this line
     # model_re is built from catalogue numbers; the model-name string a device reports is rarely published
     model_status: str = "UNVERIFIED"
+    # exact object names of the line's built-in applications -> the same point described in the tagger's
+    # vocabulary (e.g. "SPACE TEMP" -> "zone air temp sensor"); used for tagging only when this line is detected
+    name_hints: dict = field(default_factory=dict)
+    # tokens this line's naming uses differently from the built-in vocabulary (e.g. IRM's 'Hw' = hardware input,
+    # not hot water); they override the built-in table, never the site's own abbreviations
+    abbrev: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CompatRule:
+    """A known version problem, checked against what the device reports.
+
+    model_re picks the devices (empty: every device of the vendor); field is the device-object property
+    (software or firmware); the rule fires when the reported version is >= min_version (if set) and
+    < max_version (if set).
+    """
+
+    key: str
+    message: str
+    model_re: str = ""
+    field: str = "software"
+    min_version: str | None = None
+    max_version: str | None = None
+    fix: str = ""
+    status: str = "VERIFIED"
+    source: str = ""
+    level: str = "warn"
+
+
+def version_tuple(text: str | None) -> tuple[int, ...] | None:
+    m = re.search(r"\d+(?:\.\d+)+|\d+", str(text or ""))
+    return tuple(int(x) for x in m.group(0).split(".")) if m else None
+
+
+def _vcmp(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    n = max(len(a), len(b))
+    a2, b2 = a + (0,) * (n - len(a)), b + (0,) * (n - len(b))
+    return (a2 > b2) - (a2 < b2)
+
+
+def compat_hits(rules: tuple[CompatRule, ...], info: dict) -> list["Finding"]:
+    out = []
+    for r in rules:
+        if r.model_re and not re.search(r.model_re, str(info.get("model") or ""), re.I):
+            continue
+        v = version_tuple(info.get(r.field))
+        if v is None:
+            continue
+        if r.min_version and _vcmp(v, version_tuple(r.min_version) or ()) < 0:
+            continue
+        if r.max_version and _vcmp(v, version_tuple(r.max_version) or ()) >= 0:
+            continue
+        msg = f"{r.message} (reports {r.field} {info.get(r.field)})"
+        if r.source:
+            msg += f" [{r.source}]"
+        out.append(Finding(r.level, f"compat_{r.key}", msg, fix=r.fix, status=r.status))
+    return out
 
 
 @dataclass(frozen=True)
@@ -212,6 +269,7 @@ class VendorProfile:
     exclude: tuple[dict, ...] = ()  # tagging.exclude entries (diagnostics, internal points)
     tools: dict[str, str] = {}  # engineering tool -> what it is / file types
     api_actions: tuple[ApiAction, ...] = ()
+    compat: tuple[CompatRule, ...] = ()
     api_default_path: str = ""
     sources: tuple[str, ...] = ()
     status_note: str = ""
@@ -241,6 +299,9 @@ class VendorProfile:
     # ---- checks run by vendor_checks (override to add vendor-specific ones)
     def checks(self, ctx: "CheckContext") -> list[Finding]:
         return []
+
+    def compat_findings(self, info: dict) -> list[Finding]:
+        return compat_hits(self.compat, info)
 
     def network_notes(self, devices: list[dict]) -> list[Finding]:
         """Notes on this vendor's devices found by network_scan (address, device_instance, model ...)."""

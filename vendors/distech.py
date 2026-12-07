@@ -8,10 +8,27 @@ controller yet, so the actions pass it through as-is and are marked LIKELY.
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
-from .base import ApiAction, ApiError, Finding, HttpApi, ProductLine, VendorProfile
+from .base import ApiAction, ApiError, CheckContext, Finding, HttpApi, ProductLine, VendorProfile
+
+# ECB-VAVS preloaded VAV application (Preloaded Applications User Guide UG_10) [VERIFIED names], in the
+# tagger's words. VPACC fault-detection settings are excluded from tagging below.
+ECB_VAV_HINTS = {
+    "ActFlow": "discharge air flow", "ActFlowSP": "discharge air flow sp",
+    "ActCoolSP": "zone air temp cool effective sp", "ActHeatSP": "zone air temp heat effective sp",
+    "OccCoolSP": "zone air temp cool occupied sp", "OccHeatSP": "zone air temp heat occupied sp",
+    "UnoccCoolSP": "zone air temp cool sp", "UnoccHeatSP": "zone air temp heat sp",
+    "StandbyCoolSP": "zone air temp cool sp", "StandbyHeatSP": "zone air temp heat sp",
+    "EffectSP": "zone air temp effective sp", "DischAirSP": "discharge air temp sp",
+    "MaxDischAirSP": "discharge air temp max sp", "MinFlowSP": "discharge air flow min sp",
+    "MaxFlowCoolSP": "discharge air flow cool max sp", "MinFlowHeatSP": "discharge air flow heat min sp",
+    "MaxFlowHeatSP": "discharge air flow heat max sp", "MinFlowStbySP": "discharge air flow min sp",
+    "MinFlowUnoccSP": "discharge air flow min sp", "CO2Sensor": "zone co2", "CO2Setpoint": "zone co2 sp",
+    "OccupancyCmd": "occupied cmd",
+}
 
 BASE = "/api/rest/v1"
 
@@ -62,11 +79,21 @@ class Distech(VendorProfile):
                                                                           1001: "Time_To_Next_State", 1002: "Next_State",
                                                                           1003: "Saturation_Time", 1004: "COV_Period",
                                                                           1005: "Ramp_Time", 1011: "LoopDeadband"}}),
-        ProductLine("ecb", "ECB MS/TP controller (ECB-VAV, -VAVS, -VVTS, -103/203/253)", r"\bECB\b|\bECB-",
-                    notes="B-ASC. MAC by DIP switch (switch 8 must stay OFF). Default baud AUTO: a trunk where every "
-                          "device is on AUTO stays silent.", status="VERIFIED"),
+        ProductLine("ecb_vav", "ECB-VAV / ECB-VAVS VAV controller (preloaded VAV application)", r"\bECB-VAV",
+                    notes="Preloaded VAV app (configure with dc gfxApplications or an Allure EC-Smart-Vue, password "
+                          "9995). Built-in VPACC fault detection reports in MSV40 VPACCStatus. COV from the 2020 "
+                          "firmware (BTL-31024). MAC by DIP switch (switch 8 OFF); default baud AUTO.",
+                    status="VERIFIED", name_hints=ECB_VAV_HINTS),
+        ProductLine("ecb", "ECB MS/TP controller (ECB-103/203/253, PTU, ECB-300..650)", r"\bECB\b|\bECB-",
+                    notes="B-ASC (ECB AAC series B-AAC). COV from the 2020 firmware (BTL-31023/31024). MAC by DIP "
+                          "switch (switch 8 must stay OFF). Default baud AUTO: a trunk where every device is on AUTO "
+                          "stays silent.", status="VERIFIED"),
     )
     quirks = {}
+    exclude = (
+        {"pattern": r"^(EnDelayVPACC|CUSUM_K_VPACC|(SpaceTemp|AirFlow|DischTemp)(StdErr|ErrAlmSp|PosErr|NegErr|AbsErr))$",
+         "reason": "Distech VPACC fault-detection setting or working value"},
+    )
     tools = {
         "EC-gfxProgram": "graphical programming for ECB/ECY/ECL; for ECY the project is stored in the station and the "
                          "controller (file extension not documented)",
@@ -96,6 +123,28 @@ class Distech(VendorProfile):
         "https://github.com/DistechControls (CloudRelay README)",
         "EC-Net Support Pack user guide",
     )
+
+    def checks(self, ctx: CheckContext) -> list[Finding]:
+        out = []
+        for p in ctx.find(r"^VPACCStatus$"):
+            cur = ctx.current.get(p["id"]) or {}
+            v = cur.get("value")
+            if v is None:
+                continue
+            text = cur.get("value_text") or ""
+            try:
+                states = (json.loads(p.get("extra") or "{}") or {}).get("state_text") or []
+            except (TypeError, ValueError):
+                states = []
+            if not text and states and 1 <= int(v) <= len(states):
+                text = states[int(v) - 1]
+            normal = text.lower().startswith("normal") if text else int(v) == 1
+            if not normal:
+                out.append(Finding("warn", "vpacc", f"The controller's own VAV fault detection (VPACC) reports "
+                                   f"{text or f'state {int(v)}'}.", [p["name"]],
+                                   "Check the space temperature, airflow and discharge temperature behind it.",
+                                   status="VERIFIED" if text else "LIKELY"))
+        return out
 
     def network_notes(self, devices: list[dict]) -> list[Finding]:
         moved = []
