@@ -648,8 +648,10 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
 
     row = conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
     extras = vendors.tagging_extras(cfg, db.jl(row["value"]) if row else {})
-    # vendor tokens only add to the vocabulary: the built-in table and the site's own entries win
-    abbrev = {**extras["abbrev"], **load_abbrev(conn)}
+    # vendor tokens add to the vocabulary; a detected product line may re-read a built-in token (IRM 'Hw' is a
+    # hardware input, not hot water); the site's own abbreviations always win
+    site = {r["token"].lower(): r["expansion"].split() for r in conn.execute("SELECT token, expansion FROM abbrev")}
+    abbrev = {**extras["abbrev"], **load_abbrev(None), **extras["abbrev_override"], **site}
     equip_rules = list(cfg["tagging"].get("equip_rules") or []) + extras["equip_rules"]
     threshold = float(cfg["tagging"].get("auto_accept_confidence", 0.85))
     where = "present=1"
@@ -679,7 +681,13 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
                 )
                 summary["excluded"] += 1
                 continue
-            proposal = infer(point, abbrev, equip_rules)
+            hint = extras["name_hints"].get(vendors.hint_key(point["name"]))
+            if hint:
+                # a built-in application name the vendor documents: read it as the plain description says
+                proposal = infer({**dict(point), "name": hint[0]}, abbrev, equip_rules)
+                proposal.notes.insert(0, f"known application point ({hint[1]}): read as '{hint[0]}'")
+            else:
+                proposal = infer(point, abbrev, equip_rules)
             nrow = conn.execute("SELECT tags FROM niagara_tags WHERE point_id=?", (point["id"],)).fetchone()
             niagara = db.jl(nrow["tags"]) if nrow else {}
             tags, src, conflicts = merge_tags(proposal.tags, niagara)

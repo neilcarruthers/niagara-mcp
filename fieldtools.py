@@ -136,12 +136,16 @@ def analyze_network(devices: list[dict]) -> dict:
             if dupm:
                 entry["duplicate_macs"] = dupm
         networks.append(entry)
+    unset = [d["address"] for d in devices if not d.get("missed") and int(d["device_instance"]) == 4194303]
     quiet = [{"address": d["address"], "device_instance": d["device_instance"], "name": d.get("name"),
               "missed_scans": d["missed"]} for d in devices if d.get("missed")]
     out: dict[str, Any] = {"devices": len(devices), "answering": sum(1 for d in devices if not d.get("missed")),
                            "networks": networks}
     if dup:
         out["duplicate_instances"] = dup
+    if unset:
+        out["unset_instance"] = {"addresses": unset, "note": "Device instance 4194303 is BACnet's wildcard ('not "
+                                 "set'): a device answering with it has not been given its own instance."}
     if quiet:
         out["not_answering_now"] = quiet[:100]
     vendors = Counter((d.get("vendor") or f"vendor id {d.get('vendor_id')}") for d in devices)

@@ -176,7 +176,8 @@ Optional modules in `vendors/` that know one manufacturer's controllers: **Honey
 A bolt-on turns on by itself when the station's controller is recognised by its BACnet vendor ID, vendor name or model (`vendors.enabled: auto`), or you list the ones you want. When on, it:
 
 - names the product line and its BACnet behaviour (APDU size, segmentation, COV, the priorities the vendor's own tools use) in `vendor_info`, and warns when this tool's write priority is one of them
-- adds the vendor's default point names to auto-tagging, and leaves its diagnostic objects out
+- reads the documented names of the product line's built-in applications (SimplyVAV, ECB-VAV, iSMA FCU/AHU/VAV, Honeywell IRM, JCI CCT naming) for auto-tagging, and leaves its diagnostic objects out
+- checks the firmware or software a device reports against known version problems
 - adds checks to `vendor_checks` (iSMA watchdog armed, IRM factory instance, Spyder limits) and notes to `network_scan` (duplicate KMC router instances, JCI controllers with DIP 128 left on, Distech/iSMA instances that no longer match the MAC)
 - carries a field guide by topic (`vendor_guide distech "MS/TP"`): identification, addressing and MS/TP, programming workflow, tools and files, priorities, diagnostics, APIs, commissioning checklist, known problems and sources
 - for Distech ECLYPSE and Phoenix PLCnext, reads the controller's own web API (`vendor_api`), read-only, with credentials in environment variables named in `config.yaml`

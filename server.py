@@ -2247,7 +2247,7 @@ def vendor_checks() -> dict:
     findings = [f.as_dict() for f in vendor_common.run(ctx)]
     for prof, line, _ in act:
         ctx.product_line = line
-        for f in vendor_common.health(prof, ctx) + prof.checks(ctx):
+        for f in vendor_common.health(prof, ctx) + prof.checks(ctx) + prof.compat_findings(info):
             findings.append({"bolt_on": prof.id, **f.as_dict()})
     order = {"fault": 0, "warn": 1, "info": 2}
     findings.sort(key=lambda f: order.get(f["level"], 3))
@@ -2494,6 +2494,9 @@ async def network_scan(live: bool = True, timeout_s: float = 5.0, target: str = 
     notes = []
     for pid, items in by_prof.items():
         notes += [{"bolt_on": pid, **f.as_dict()} for f in reg[pid].network_notes(items)]
+        for d in items:
+            for f in reg[pid].compat_findings({"model": d.get("model"), "software": d.get("software")}):
+                notes.append({"bolt_on": pid, "device": d["address"], **f.as_dict()})
     if notes:
         out["vendor_notes"] = notes
     out["device_list"] = listing[:300]
