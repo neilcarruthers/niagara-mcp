@@ -1,6 +1,10 @@
-"""KMC Controls: Conquest (BAC-5900/9000/9300), FlexStat, SimplyVAV, legacy BAC series, the
-BAC-5051E router, KMC Connect / BACstage tools, Converge (Niagara) and Commander (IoT cloud).
-Research: 2026-12, see guides/kmc.md.
+"""KMC Controls: Conquest (BAC-5900/9000/9300), FlexStat, Conquest FlexStat (BAC-19xxxx), SimplyVAV,
+legacy BAC series, the BAC-5051E router, KMC Connect / BACstage tools, Converge (Niagara) and
+Commander (IoT cloud). Research: 2026-12 (round 4 re-check of PICS, BTL and release notes), see guides/kmc.md.
+
+Firmware: the Conquest and FlexStat PICS print the version in Firmware_Revision with an R prefix (R1.1.0.0,
+R2.1.0.0); Application_Software_Version is "0.1" / "N/A". Older programs quote other prefixes (E1.3.0.2), so the
+compat rules compare the numbers only.
 """
 
 from __future__ import annotations
@@ -36,11 +40,22 @@ class Kmc(VendorProfile):
         ProductLine("conquest", "Conquest (BAC-5900 general, BAC-9000 VAV, BAC-9300 unitary)", r"\bBAC-(59|90|93)\d{2}",
                     notes="Gen5: B-AAC, segmentation window 7, COV. Gen6 ('A' models, Conquest II, BTL-31362): B-BC "
                           "with COV and COVP, MS/TP to 115200, no BACnet/SC; use KMC Connect R1.0.16.20 or later. Up "
-                          "to 10 Control Basic programs. 'E' models have a web page at 192.168.1.251 (admin/admin). "
+                          "to 10 Control Basic programs (BAC-93x1A and BAC-93x1ACE datasheets). 'E' models have a "
+                          "web page at 192.168.1.251 (admin/admin). -AFMS models carry KMC's Airflow Measurement "
+                          "System programming. Firmware_Revision on the listings: R1.1.0.0 (Gen5 PICS), R1.0.0.0 "
+                          "(Gen6, BTL-31362), so Gen6 numbers restart below Gen5's. "
                           "Built-in application object names are in Application Guide AG150217Q (not loaded yet).",
                     status="VERIFIED", quirks={"segmentation": "yes (window 7, Gen5)", "cov": True}),
         ProductLine("flexstat", "FlexStat thermostat controller (BAC-12xxxx/13xxxx/14xxxx)", r"\bBAC-1[234]\d{4}",
                     role="thermostat", status="VERIFIED", quirks={"segmentation": "yes (window 10)", "cov": True}),
+        ProductLine("conquest_flexstat", "Conquest FlexStat (BAC-19xxxx)", r"\bBAC-19\d{4}", role="thermostat",
+                    notes="A different, Conquest-based firmware line from the BAC-12/13/14xxxx FlexStat, with its own "
+                          "Application Guide (AG200824C): the older FlexStat object tables and firmware rules do "
+                          "not apply. 'E' models default to BACnet over Ethernet with Device ID 1. AV1 is space "
+                          "temperature; DCV objects are AV57-AV62 and MSV12. Configure with KMC Connect R1.0.15.5 "
+                          "or later (application library from R1.0.16.15). No PICS or BTL listing was read: "
+                          "BACnet profile, segmentation and COV are not established, read them from the device.",
+                    status="LIKELY"),
         ProductLine("simplyvav", "SimplyVAV (BAC-8001/8005/8205/8007)", r"\bBAC-8\d{3}\b",
                     notes="B-ASC with no COV (PICS Rev A, BTL-24127): poll it. Fixed object names in upper case with "
                           "spaces (AV1 SPACE TEMP, AV24 PRI ACTUAL FLOW); no BI objects.",
@@ -53,19 +68,27 @@ class Kmc(VendorProfile):
                     status="VERIFIED"),
     )
     compat = (
-        CompatRule("niagara_mode", "Conquest firmware before R1.2.0.9 has no Niagara compatibility mode",
-                   model_re=r"\bBAC-(59|90|93)\d{2}", field="firmware", max_version="1.2.0.9",
-                   fix="Upgrade the firmware with KMC Connect 1.0.10.4 or later (commit and restart to apply).",
-                   source="KMC Connect release notes TB151027"),
+        # Gen5 only: Gen6 'A' models (BAC-9311ACE ...) are listed at firmware R1.0.0.0 (BTL-31362) and would
+        # false-fire. If a Gen6 controller reports its model without the A, this rule cannot tell: hence info/LIKELY.
+        CompatRule("niagara_mode", "Niagara compatibility mode in KMC Connect needs Gen5 Conquest firmware R1.2.0.9 "
+                   "or later; this firmware is older. KMC does not document what the mode changes. Ignore this "
+                   "on a Gen6 ('A') controller, whose firmware numbering restarts at R1.0.0.0",
+                   model_re=r"\bBAC-(59|90|93)\d{2}(?!A)", field="firmware", max_version="1.2.0.9",
+                   fix="If the site needs the mode, upgrade the firmware with KMC Connect 1.0.10.4 or later "
+                       "(commit and restart to apply).",
+                   status="LIKELY", level="info", source="KMC Connect release notes TB151027 Rev O (Connect 1.0.10.4)"),
         CompatRule("flexstat_lowlimit", "FlexStat firmware before R2.1.0.18 takes the low-limit alarm from mixed air "
                    "(AI3); from R2.1.0.18 it uses the discharge air sensor, so fault rules must match the firmware",
-                   model_re=r"\bBAC-1[0-9]\d{4}", field="firmware", max_version="2.1.0.18",
+                   model_re=r"\bBAC-1[0-4]\d{4}", field="firmware", max_version="2.1.0.18",
                    source="FlexStat Operation Guide 91301902U"),
     )
     quirks = {
-        "priorities": {8: "KMC Commander manual writes and override schedules", 15: "KMC Commander holiday schedules",
-                       16: "KMC Commander schedules"},
-        "priorities_status": "VERIFIED (KMC Commander defaults; Control Basic write priority not documented)",
+        "priorities": {8: "KMC Commander manual writes and override schedules; also the default output priority of "
+                          "a Loop object, and the level KMC's BACstage reference keeps for manual operator commands "
+                          "(so 8 can be busy on sites without Commander)",
+                       15: "KMC Commander holiday schedules", 16: "KMC Commander schedules"},
+        "priorities_status": "VERIFIED (KMC Commander Protocol Settings defaults; Reference to BACstage Rev M for the "
+                             "Loop default and manual level; Control Basic write priority not documented)",
     }
     tools = {
         "KMC Connect": "backups .bnd / .bbk (Device Backup Manager), .kmd, Table View .tbvx; CSV exports of tables "
@@ -83,6 +106,9 @@ class Kmc(VendorProfile):
         "BAC-5051E Router Application Guide",
         "KMC Commander User Guide",
         "KMC Connect release notes; BACstage User Guide",
+        "Reference to BACstage 90201963 Rev M (Loop default priority 8)",
+        "BTL-31362 Conquest II; BAC-93x1A datasheet S92503508D; BAC-19xxxx Application Guide AG200824C",
+        "KMC application note AN0404A Rev B (MS/TP planning)",
     )
 
     def network_notes(self, devices: list[dict]) -> list[Finding]:
@@ -106,7 +132,9 @@ class Kmc(VendorProfile):
                 macs[d["address"]] += 1
         if macs:
             out.append(Finding("warn", "reserved_mac", "KMC controller(s) at MS/TP MAC 0-2, which KMC reserves for "
-                               "routers and the BAC-A1616 (auto-addressing starts its anchor at 3).", list(macs),
+                               "routers and the BAC-A1616 (auto-addressing starts its anchor at 3). KMC's planning "
+                               "note AN0404A is stricter: router at 0, service tools at 1-4, controllers from 5.",
+                               list(macs),
                                status="VERIFIED"))
         return out
 

@@ -1,11 +1,14 @@
 """iSMA CONTROLLI: MAC36NL / MAC36PRO (Niagara), AAC20 (Sedona), FCU, MINI/MIX/MAX/COMPACT I/O
 modules and nano EDGE ENGINE controllers. Formed in 2021 from Controlli and Global Control 5;
-older firmware still reports "Global Control 5 Sp. z o.o.". Research: 2026-12, see guides/isma.md.
+older firmware still reports "Global Control 5 Sp. z o.o." (the AAC20 BTL listing says "Global Control 5
+S.A."). Owned by IMI plc since 30 Nov 2026. Research: 2026-12, see guides/isma.md.
 """
 
 from __future__ import annotations
 
-from .base import CheckContext, CompatRule, Finding, HealthPoint, ProductLine, VendorProfile
+import re
+
+from .base import CheckContext, CompatRule, Finding, HealthPoint, ProductLine, VendorProfile, version_tuple
 
 # iSMA-B-FCU application V1.7 (also the RAC18-IP Universal FCU app) [VERIFIED names; the manual mixes spaces,
 # underscores and typos, so keys are matched with spaces/underscores folded and the typos kept]
@@ -44,6 +47,13 @@ VAV14_HINTS = {
 }
 
 
+MAC36NL_RE = r"MAC36\s*NL"
+MAC36NL_EOL = ("MAC36NL is end of life: last-time buy 1 Aug to 31 Dec 2026 (while stock lasts). Niagara 4.15 is the last "
+               "LTS and the last version for it, with updates and official Niagara 4 support to 31 Dec 2028. Niagara 5 "
+               "will not run on a MAC36NL, only on MAC36PRO (expected 2027)")
+MAC36NL_EOL_SOURCE = "Forest Rock KB: distributor republication of the iSMA notice; iSMA's own notice not seen"
+
+
 class Isma(VendorProfile):
     id = "isma"
     name = "iSMA CONTROLLI (MAC36, AAC20, FCU, I/O modules)"
@@ -53,14 +63,19 @@ class Isma(VendorProfile):
         ProductLine("mac36", "MAC36NL / MAC36PRO (Niagara 4 controller with 36 I/O)", r"\bMAC36", role="supervisor",
                     niagara=True,
                     notes="Platform on port 3011 (factory 192.168.1.123, tridium/niagara). Its Device object may report "
-                          "Tridium's vendor ID rather than 826 (not documented).", status="VERIFIED"),
+                          "Tridium's vendor ID rather than 826 (not documented; BTL-31115 does not state it). MAC36NL "
+                          "is end of life: last-time buy to 31 Dec 2026, Niagara 4.15 is its last version. MAC36PRO "
+                          "runs Niagara 4.10 to 4.15; Niagara 5 is expected on it in 2027.", status="VERIFIED"),
         ProductLine("aac20", "AAC20 (Sedona programmable controller)", r"\bAAC20",
                     notes="B-AAC. Only AV/BV/MSV objects (up to 200 each), named by the programmer; no COV: poll it. "
                           "DeviceCommunicationControl password defaults to AAC20BACnet. Firmware 3.4+ for the BACnet "
                           "device, 5.0+ (hardware 1.1) for MS/TP master. Names below are the standard AHU application.",
                     status="VERIFIED", name_hints=AAC20_AHU_HINTS,
                     quirks={"cov": False, "priorities": {8: "the AAC20's own Override action (BACnet slot In8)"},
-                            "priorities_status": "LIKELY (from the BACnet component's slot descriptions)"}),
+                            "priorities_status": "LIKELY. AAC20 BACnet manual V1.7, AnalogValue: In8 'can be set by the "
+                                                 "Override action or by the BACnet protocol', so it is one slot "
+                                                 "shared by both. The manual does not print priority numbers; "
+                                                 "In1..In16 = priorities 1..16 is the natural reading, not stated."}),
         ProductLine("fcu", "iSMA-B-FCU fan coil controller", r"iSMA-B-FCU|\bB-FCU-(LL|HL|HH)\b",
                     notes="Fixed point names, all AVs/BVs (Effective Setpoint AV100, S3_Space_Temperature AV115); the "
                           "manual mixes spaces and underscores in names.",
@@ -76,17 +91,21 @@ class Isma(VendorProfile):
                     status="VERIFIED", quirks={"cov": False}, name_hints=FCU_HINTS),
         ProductLine("io", "MINI / MIX / MAX / COMPACT I/O module", r"iSMA-B-(MINI|MIX|MAX|\d+[UIOTA])|\bBMIO-",
                     role="io",
-                    notes="Instance 826000 + MAC (+128 in slave mode); default 826001. Web login platform/1000 on IP "
-                          "models. The WATCHDOG clears every priority array when it fires.", status="VERIFIED"),
+                    notes="Instance 826000 + MAC; default 826001 (the manual's default table is for IP models, MAC 1). "
+                          "Slave mode adds 128: whether that 128 is already part of the on-wire MAC is not confirmed "
+                          "(see the instance_formula note). Web login platform/1000 on IP models. The WATCHDOG clears "
+                          "every priority array when no valid BACnet message arrives within its time; priority arrays "
+                          "exist on AO, BO, TO and TO PWM VALUE only.", status="VERIFIED"),
     )
     quirks = {"note": "Max APDU and segmentation are not published for any iSMA device: read them from the device."}
     compat = (
         CompatRule("mac36pro_4106", "MAC36PRO: a direct upgrade from Niagara 4.10.6 to 4.13.2 is not supported; go to "
                    "4.10.7 first or reflash the golden image", model_re=r"MAC36\s*PRO", min_version="4.10.6",
                    max_version="4.10.7", source="MAC36PRO release notes V1.4"),
-        CompatRule("mac36nl_last", "MAC36NL: Niagara 4.15 is its last version (no Niagara 5); last-time buy ends "
-                   "31 Dec 2026, support 31 Dec 2028", model_re=r"MAC36\s*NL", min_version="4.15", level="info",
-                   status="LIKELY", source="Forest Rock (distributor)"),
+        # no min_version: the end-of-life notice applies to every MAC36NL whatever Niagara build it runs.
+        # compat_hits needs a version to be reported; checks() below covers a MAC36NL that reports none.
+        CompatRule("mac36nl_last", MAC36NL_EOL, model_re=MAC36NL_RE, level="info", status="VERIFIED",
+                   source=MAC36NL_EOL_SOURCE),
         CompatRule("vav14_os", "VAV14-IP needs nEE OS 1.7.0 or later", model_re=r"\bVAV14", field="firmware",
                    max_version="1.7.0", source="VAV14-IP manual V1.4.0"),
         CompatRule("aac20_bacnet", "AAC20 firmware before 3.4 has no BACnet local device; MS/TP master needs 5.0 "
@@ -106,6 +125,7 @@ class Isma(VendorProfile):
         "iC Tool": "nano EDGE ENGINE and Sedona (AAC20); successor of iSMA Tool",
         "iSMA Configurator": "I/O modules, FCU, AAC20: discovery, settings, firmware (project file format not documented)",
         "FCU Updater": "FCU and LP panels; project file config.iSMA, Backup_<timestamp> folders",
+        "iC Connect / iC Device Manager / iC SmartView": "listed on the iSMA documentation portal; not researched",
     }
     sources = (
         "https://bacnet.org/assigned-vendor-ids/",
@@ -114,6 +134,9 @@ class Isma(VendorProfile):
         "BTL-31115 MAC36NL; BTL-30607 AAC20; BTL-31312 nano EDGE ENGINE",
         "MAC36NL User Manual and release notes",
         "iC Tool release notes; FCU Updater manual",
+        "AAC20 BACnet manual V1.7 (AnalogValue slots)",
+        "https://docs.forestrock.co.uk/mac36nl-end-of-life-announcement (distributor)",
+        "https://icdocs.ismacontrolli.com/",
     )
 
     def checks(self, ctx: CheckContext) -> list[Finding]:
@@ -122,11 +145,18 @@ class Isma(VendorProfile):
             v = (ctx.current.get(p["id"]) or {}).get("value")
             if v:
                 out.append(Finding("warn", "watchdog_armed",
-                                   f"The I/O module watchdog is {v:g} s. If nothing writes within that time it clears "
-                                   "every priority array and the outputs drop to their relinquish defaults, so a "
-                                   "one-shot override from this tool will not hold.", [p["name"]],
-                                   "Have the supervisor refresh its writes, or set WATCHDOG to 0 if that is safe.",
-                                   status="VERIFIED"))
+                                   f"The I/O module watchdog is {v:g} s. If no valid BACnet message reaches the module "
+                                   "within that time it sets every priority array to null and the outputs drop to "
+                                   "their relinquish defaults, so a one-shot override from this tool may not hold. "
+                                   "Writes certainly count as valid messages; whether reads (polling) do is not "
+                                   "stated in the manual.", [p["name"]],
+                                   "Keep valid BACnet traffic to the module flowing (writes certainly count), or set "
+                                   "WATCHDOG to 0 if that is safe.", status="VERIFIED"))
+        info = ctx.info or {}
+        if (re.search(MAC36NL_RE, str(info.get("model") or ""), re.I)
+                and version_tuple(info.get("software")) is None):
+            out.append(Finding("info", "compat_mac36nl_last", f"{MAC36NL_EOL} [{MAC36NL_EOL_SOURCE}]",
+                               status="VERIFIED"))
         return out
 
     def network_notes(self, devices: list[dict]) -> list[Finding]:
@@ -142,10 +172,18 @@ class Isma(VendorProfile):
         defaults = [d["address"] for d in devices if int(d["device_instance"]) == 826001]
         out = []
         if moved:
+            # UNVERIFIED and not to be changed without a live slave-mode module. The manual prints the slave
+            # formula as "Vendor ID * 1000 + MAC + 128". Reading A (what this code allows): the +128 is on top of
+            # the on-wire MAC, so instance - 826000 - 128 = MAC. Reading B (round-4 research): the slave's on-wire
+            # MAC is already 128 + the switch value, so instance - 826000 = MAC for masters and slaves alike. Under
+            # B the base - 128 allowance wrongly passes a master whose instance is 128 above its MAC.
             out.append(Finding("info", "instance_formula", "iSMA device(s) whose instance follows 826000 + MAC for a "
                                "different MAC. Once an ID is written by hand the rotary switches no longer change it. "
-                               "FCU slaves auto-bound to a master also take IDs 826001-826005, so check those first.",
-                               moved, status="UNVERIFIED"))
+                               "FCU slaves auto-bound to a master also take IDs 826001-826005, so check those first. "
+                               "Not confirmed on a device: this check accepts an instance 128 above the MAC as a "
+                               "slave-mode module. If a slave's on-wire MAC already includes the 128 (the other "
+                               "reading of the manual), a master with instance = MAC + 128 is a moved device that "
+                               "this check does not list.", moved, status="UNVERIFIED"))
         if len(defaults) > 1:
             out.append(Finding("warn", "default_instance", "More than one iSMA device answers as 826001, the I/O module "
                                "factory default. Unless they are FCU slaves on separate trunks (auto-binding numbers "
