@@ -1,5 +1,5 @@
-KMC Controls field guide: Conquest (BAC-5900/9000/9300, Gen5 and "A"/Gen6), FlexStat (BAC-12/13/14xxxx), SimplyVAV (BAC-8xxx), legacy BAC-58xx/70xx/73xx/74xx/A1616, and the BAC-5051E/AE MS/TP router.
-All of those are field controllers. KMC's Niagara piece is KMC Converge: Niagara 4 modules pre-installed in KMC Workbench (or CONVERGE-3P on other brands) [VERIFIED 22].
+KMC Controls field guide: Conquest (BAC-5900/9000/9300, Gen5 and "A"/Gen6 "Conquest II"), FlexStat (BAC-12/13/14xxxx, plus Conquest FlexStat BAC-19xxxx), SimplyVAV (BAC-8xxx), legacy BAC-58xx/70xx/73xx/74xx/A1616, and the BAC-5051E/AE MS/TP router.
+All of those are field controllers. KMC's Niagara piece is KMC Converge: Niagara 4 modules pre-installed in KMC Workbench (or CONVERGE-3P on other brands) [VERIFIED 22]. Converge GFX graphics stop working on Niagara 4.15 [VERIFIED 41].
 KMC Commander is a separate IoT gateway plus cloud (app.kmccommander.com), not Niagara [VERIFIED 7].
 Tools: KMC Connect (Windows), KMC Connect Lite (phone, NFC), BACstage (legacy), TotalControl / Design Studio (legacy front end).
 Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP, "A" = Gen6 (e.g. BAC-9301ACE) [VERIFIED 3,16]. The router is BAC-5051E (or BAC-5051AE) [VERIFIED 24].
@@ -8,20 +8,31 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 
 - BACnet vendor ID **28 = "KMC Controls, Inc."** [VERIFIED 1]
 - No proprietary object types or properties are listed in the Conquest or FlexStat PICS [VERIFIED 2,4], but KMC does use proprietary properties (KMC Connect can trend "proprietary property IDs"; Converge uses them) [VERIFIED 6,23]. Not documented: the property numbers.
-- Max APDU is not stated in the readable PICS; read Max_APDU_Length_Accepted from the device [VERIFIED 2,4].
+- Max APDU is not stated in the readable PICS or in any KMC BTL listing read; read Max_APDU_Length_Accepted from the Device object [VERIFIED 2,4,26,27,38,39]. MS/TP devices are capped at 480 octets by the BACnet standard [UNVERIFIED: general BACnet rule, not from KMC documents].
 
 | Family | Models | Profile / revision | Data links | Tag |
 |---|---|---|---|---|
 | Conquest Gen5 | BAC-5900 (general), BAC-9000 (VAV), BAC-9300 (unitary); BTL-30013 lists BAC-5901C/CE, 9001/CE, 9021, 9301/C/CE, 9311/C/CE | B-AAC, rev 12 (135-2010), firmware R1.1.0.0 (tested Feb 2017) | IP + foreign device on CE only; MS/TP master 9600-115200 on C / no-suffix | [VERIFIED 2,3] |
-| Conquest "A" / Gen6 | BAC-9301ACE, BAC-9311ACE (5900A/9000A/9300A also in Connect Lite) | B-AAC, 135-2010 | Two 10/100 Ethernet ports on "E", BACnet/IP, foreign device | [VERIFIED 14,16] |
+| Conquest "A" / Gen6 (Conquest II) | BAC-9301ACE, BAC-9311ACE (5900A/9000A/9300A also in Connect Lite); 21 models in BTL-31362 (see below) | Datasheet says B-AAC, 135-2010 [16]; BTL-31362 lists **B-BC**, rev 16, firmware R1.0.0.0 [38] | Two 10/100 Ethernet ports on "E", BACnet/IP, foreign device; MS/TP 9600-115200; **no BACnet/SC** | [VERIFIED 14,16,38] |
 | FlexStat | BAC-12xxxx, -13xxxx, -14xxxx | B-AAC, firmware R2.1.0.0, rev 4 (PICS 2012) | IP (Annex J) + foreign device, 8802-3 Ethernet, MS/TP master/slave 9600-76800, PTP | [VERIFIED 4] |
-| SimplyVAV | BAC-8001 (no fan/reheat), BAC-8005 (fan + reheat, 90 s actuator), BAC-8205 (true damper position, 60 s), BAC-8007 (dual duct) | PICS and BTL 24127 exist, not read | EIA-485 up to 76.8 kbaud | [VERIFIED 17,26] |
+| SimplyVAV | BAC-8001 (no fan/reheat), BAC-8005 (fan + reheat, 90 s actuator), BAC-8205 (true damper position, 60 s), BAC-8007 (dual duct) | B-ASC, firmware R1.0.0.5, app APP1.0.7.0, rev 7 (PICS Rev A 2014; BTL-24127) | MS/TP master 9600/19200/38400/76800 | [VERIFIED 17,26] |
 | Legacy BACnet | BAC-58xx, 70xx, 73xx, 74xx, BAC-A1616, BAC-10000 FlexStat | Not documented | MS/TP | [VERIFIED 21,22] |
-| Router | BAC-5051E / BAC-5051AE | Default instance **5051** | IP, Ethernet, one MS/TP trunk | [VERIFIED 24] |
+| Router | BAC-5051E / BAC-5051AE | Default instance **5051**; BAC-5051AE is B-RTR, BTL-31358, rev 16 | IP, Ethernet, one MS/TP trunk (9600-115200) | [VERIFIED 24,39] |
 
-- BTL: Conquest BTL-30013 [VERIFIED 3]; FlexStat BTL 23910 exists (not read) [VERIFIED 27]; SimplyVAV BTL 24127 (not read) [VERIFIED 26].
-- Segmentation: Conquest PICS states window 7 (supported checkbox not readable) [VERIFIED 2]; FlexStat window 10 [VERIFIED 4]; Conquest "E" datasheet says segmentation supported [VERIFIED 16].
-- COV: Conquest DS-COV-B, COV_Increment on AI/AO/AV/Loop [VERIFIED 2]; FlexStat DS-COV-B, Active_COV_Subscriptions on Device [VERIFIED 4].
+- BTL: Conquest Gen5 BTL-30013 [VERIFIED 3]; Conquest II BTL-31362 [VERIFIED 38]; BAC-5051AE BTL-31358 [VERIFIED 39]; FlexStat BTL-23910 [VERIFIED 27]; SimplyVAV BTL-24127 [VERIFIED 26].
+- COV_Increment on Conquest AI/AO/AV/Loop [VERIFIED 2]; FlexStat Device has Active_COV_Subscriptions [VERIFIED 4]. Conquest "E" datasheet says segmentation supported [VERIFIED 16].
+
+### PICS / BTL limits
+| Product | Document | Segmentation | COV | Other | Tag |
+|---|---|---|---|---|---|
+| SimplyVAV | PICS Rev A (2014), BTL-24127 (tested Aug 2011) | PICS fields blank (unsupported or unreadable) | **None**: no DS-COV-B | B-ASC. DS-RP-A/B, DS-RPM-B, DS-WP-A/B, DS-WPM-B, DM-DDB-A/B, DM-DCC-B, DM-DOB-B, DM-TS-B, DM-RD-B. ANSI X3.4 charset | [VERIFIED 26] |
+| Conquest Gen5 | PICS Combined Rev B (Feb 2017) | Transmit and receive, window 7 | DS-COV-B | Device has Active_COV_Subscriptions, Max_Info_Frames, Max_Master | [VERIFIED 2] |
+| Conquest II (Gen6 "A") | BTL-31362 (tested May 2025) | Not stated | DS-COV-A/B, DS-COVP-A/B; no DS-COVU | AE-N-I-B, AE-ACK-B, AE-INFO-B, AE-CRL-B, SCHED-I-B, SCHED-E-B, T-VMT-I-B, T-ATR-B, T-VMMV-I-B, T-AMVR-B, DM-BR-B, DM-LM-B, DM-OCD-B, NM-FDR-A. UTF-8 | [VERIFIED 38] |
+| BAC-5051AE | BTL-31358 (May 2025) | Not stated | None | RC-B, BBMD config-B, FDR-A | [VERIFIED 39] |
+| FlexStat BAC-1xxxxx | PICS (2012), BTL-23910 sw 2.1.0.0, rev 4 (Aug 2012) | Window 10 (PICS) | DS-COV-B only | MS/TP 9600-76800, IP/FD, Ethernet | [VERIFIED 4,27] |
+
+- Conquest II models in BTL-31362: BAC-5901AC/ACE(-AFMS), BAC-5971AC/ACE(-AFMS), BAC-9001A/ACE, BAC-9021A, BAC-9301A/AC/ACE, BAC-9311A/AC/ACE(-AFMS/-AMD) [VERIFIED 38]. What "-AFMS" means is not documented (airflow measuring station is a guess) [UNVERIFIED].
+- **Do not subscribe COV on SimplyVAV; poll it** [VERIFIED 26].
 - Objects, Conquest: Accumulator, AI, AO, AV, BI, BO, BV, Calendar, Device, Event Enrollment, File, Loop, MSV, Notification Class, Program, Schedule, Trend Log, Trend Log Multiple; most creatable/deletable except Device [VERIFIED 2]. FlexStat: similar list, none creatable or deletable [VERIFIED 4].
 - BAC-93x1ACE limits: 120 AV, 80 BV, 40 MSV, 10 Programs, 10 PID loops, 2 Schedules, 1 Calendar, 20 Trend Logs, 4 TLM, 5 Notification Classes, 40 Event Enrollments [VERIFIED 16]. BAC-90x1 is similar [VERIFIED 15].
 
@@ -29,7 +40,8 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 - Conquest via Connect Lite: Device ID 1-4194302, name/description/location up to 16 characters each [VERIFIED 14]. "Increment IDs" bumps Device ID together with MAC or IP, so many sites end up with instance tracking MAC, but there is no fixed formula [VERIFIED 14].
 - Legacy BAC-58xx/70xx/73xx/74xx: factory instance is built from the electronic model number plus part of the serial; Restore Factory puts it back [VERIFIED 21].
 - BAC-5051E: 5051 [VERIFIED 24].
-- Not documented: Conquest and FlexStat factory-default instance and MAC.
+- Conquest FlexStat BAC-19xxxx "E" models: default to BACnet over Ethernet with Device ID **1** [VERIFIED 37].
+- Not documented: Conquest and BAC-12/13/14xxxx FlexStat factory-default instance and MAC.
 - Naming: BACstage object Name up to 16 characters, unique per device; Description up to 32 [VERIFIED 20].
 
 ## Addressing and MS/TP
@@ -58,6 +70,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 ### FlexStat
 - Communications menu: set ACTIVE: CONFIGURE, edit, pick the protocol, restart. Only one protocol active at a time [VERIFIED 18].
 - Restore Factory does **not** reset MAC or instance, and it halts custom Control Basic [VERIFIED 18].
+- The Operation Guide's example comms screens show MAC 1, 38400 baud, auto-baud OFF, Max Master 127. These are example screens, not stated defaults [VERIFIED 18].
 
 ## Programming workflow
 
@@ -69,19 +82,126 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 ### Built-in applications
 - Conquest VAV (BAC-9000): pressure independent or dependent, cooling only or changeover, staged/modulating/floating/time-proportional reheat, series or parallel fan, dual duct, supply/exhaust tracking, CAV [VERIFIED 15].
 - Conquest unitary (BAC-93x1): AHU, chilled beam, CAV, FCU, HPU, RTU, unit ventilator, VAV with external actuator [VERIFIED 16].
-- FlexStat: AHU (incl. packaged), RTU, FCU 2/4-pipe, HPU (BAC-1xxx63CW only) [VERIFIED 19]. Not documented: FlexStat object names (application guide not fetched).
+- FlexStat: AHU (incl. packaged), RTU, FCU 2/4-pipe, HPU (BAC-1xxx63CW only) [VERIFIED 19]. FlexStat Object_Name strings: not documented (Application Guide could not be fetched); instance meanings are below.
 - Converge ships a standard Conquest application library and tags library [VERIFIED 22]; its object names were not published.
 
-### SimplyVAV fixed object names [VERIFIED 17]
-Upper case with spaces. Use for tagging.
+### Standard application point names
+- Names were read from PDFs through a summarising fetcher: spot-check spelling against the PDF or a live device before hard-coding.
+- **Key any name map by model family, not by vendor ID alone.** Example: the fan is BO5 on SimplyVAV but BO6 on a BAC-9001 single-duct [VERIFIED 17,33].
+
+#### SimplyVAV BAC-8001/8005/8205/8007: complete published object list [VERIFIED 17]
+- Upper case with spaces, as printed. The guide's own quirks are kept: `OCC HT SPT` (AV6), mixed-case `ApplicationID` (AV51), `CHNG_OVER_DELAY` (AV55). Instance gaps (e.g. AV25-31) are as published. No units or read/write flags given.
+- No BI objects; the PICS object list also omits Binary Input [VERIFIED 26].
 
 | Object | Name | Object | Name |
 |---|---|---|---|
-| AV1 | SPACE TEMP | BV1 | NEED AHU |
-| AV3 | ACT COOL STPT | BV3 | NEED MORE STATIC |
-| AV22 | PRI FLOW STPT | BV12 | BALANCE MODE |
-| AV24 | PRI ACTUAL FLOW | MSV1 | OCCUPIED MODE |
-| AV50 | DAMPER POSITION | AI4 | PRIMARY DUCT (pressure) |
+| AI1 | `DISCHARGE AIR` (10K Type III) | AI2 | `SPACE SENSOR` (Type II, deg F) |
+| AI3 | `SETPOINT OFFSET` | AI4 | `PRIMARY DUCT` (pressure) |
+| AI5 | `SECONDARY DUCT` (dual duct) | AO3 | `ANALOG HEAT` (0-100 %) |
+| AO4 | `FAN SPEED` (0-100 %) | BO1 | `DAMPER CW` |
+| BO2 | `DAMPER CCW` | BO5 | `FAN` |
+| BO6 | `HT STAGE 1` | BO7 | `HT STAGE 2` |
+| BO8 | `HT STAGE 3` | AV1 | `SPACE TEMP` |
+| AV2 | `STPT OFFSET` | AV3 | `ACT COOL STPT` |
+| AV4 | `ACT HEAT STPT` | AV5 | `OCC CL STPT` |
+| AV6 | `OCC HT SPT` | AV7 | `UNOCC CL STPT` |
+| AV8 | `UNOCC HT STPT` | AV9 | `MIN CL STPT` |
+| AV10 | `MAX HT STPT` | AV11 | `MIN STPT DIFF` |
+| AV12 | `STBY OFFSET` | AV13 | `MIN COOL FLOW` |
+| AV14 | `MAX COOL FLOW` | AV15 | `MIN HEAT FLOW` |
+| AV16 | `MAX HEAT FLOW` | AV17 | `AUXILIARY FLOW` |
+| AV18 | `PRI K FACT` | AV19 | `PRI CORR SLOPE` |
+| AV20 | `PRI CORR OFFST` | AV21 | `PRI LO FLOW CORR` |
+| AV22 | `PRI FLOW STPT` | AV23 | `PRI RAW FLOW` |
+| AV24 | `PRI ACTUAL FLOW` | AV32 | `MIN FAN SPEED` |
+| AV33 | `MAX FAN SPEED` | AV36 | `DAT STPT` |
+| AV37 | `SAT CHANGEOVER` | AV38 | `LOCAL OVRD TIME` |
+| AV39 | `STANDBY TIME` (motion timer) | AV40 | `STANDBY TRIGGER` |
+| AV43 | `MEASURED MAX` (balancing) | AV44 | `MEASURED MIN` (balancing) |
+| AV45 | `PRI SAVE MIN FLO` | AV47 | `DAT MAXIMUM` |
+| AV48 | `CW DMP POS` | AV49 | `CCW DMP POS` |
+| AV50 | `DAMPER POSITION` | AV51 | `ApplicationID` (no description) |
+| AV54 | `MOTOR PAUSE` | AV55 | `CHNG_OVER_DELAY` (cooling changeover delay) |
+| AV56 | `LOW AUTO OCC` (low limit for auto occupancy) | BV1 | `NEED AHU` |
+| BV2 | `NEED COLDER SPLY` | BV3 | `NEED MORE STATIC` |
+| BV4 | `LOCAL OVRD` | BV5 | `MOTION OVRD` |
+| BV6 | `MOTION SENSOR` (wall stat) | BV7 | `NEED HOTTER SPLY` |
+| BV8 | `CHANGEOVER MODE` | BV9 | `DAT LIMITING` |
+| BV10 | `CLOCKWISE CLOSE` | BV11 | `AUTO OCCUPANCY` |
+| BV12 | `BALANCE MODE` | BV13 | `DAT SENSOR` (present) |
+| BV14 | `PRI BAL TRIGGER` | MSV1 | `OCCUPIED MODE` |
+| MSV2 | `FAN CONFIG` | MSV3 | `REHEAT` (type) |
+| MSV6 | `WALL SENSOR` (type) | LOOP1 | `CL LOOP` |
+| LOOP2 | `HT LOOP` | LOOP3 | `DAT` (discharge air loop) |
+
+#### Conquest BAC-9000 VAV: hardware I/O labels [VERIFIED 33; Object_Name strings UNVERIFIED]
+- These are KMC's printed labels for each I/O object in the factory application. The exact Object_Name strings and all AV/BV/MSV application objects are in the Conquest Application Guide AG150217Q, which could not be fetched: **not documented here**. Tag by instance, read names from the device.
+
+| Object | BAC-9001 single duct | BAC-9001 dual duct | BAC-9021 pressure-dependent |
+|---|---|---|---|
+| AI1 / AI2 / AI3 | Space Sensor (Room Sensor port) / Space Setpoint Offset / Discharge Air Temperature | same | same |
+| AI4 | Analog Input #4 | Analog Input #4 | Analog Input #4 |
+| AI5 | Analog Input #5 | Secondary Duct Pressure | Analog Input #5 |
+| AI6 | Analog Input #6 | Secondary Damper Position | Analog Input #6 |
+| AI7 | Primary Duct Pressure (internal) | same | none (no internal sensor) |
+| AI8 | Primary Damper Position (internal) | same | same |
+| AO3 | Analog Heat | Analog Output #3 | Analog Heat |
+| AO4 | Fan Speed | Analog Output #4 | Analog Output #4 |
+| AO5 | Analog Output #5 | Analog Output #5 | Analog Output #5 |
+| BO1 / BO2 | Primary Damper CW / CCW (internal actuator) | same | same |
+| BO6 | Fan | Binary Output #6 | Binary Output #6 |
+| BO7 | Heating Stage 1 | Secondary Damper CW | Heating Stage 1 |
+| BO8 | Heating Stage 2 | Secondary Damper CCW | Heating Stage 2 |
+| BO9 | Heating Stage 3 | Binary Output #9 | Heating Stage 3 |
+
+#### Conquest BAC-9300 unitary: hardware I/O labels by application [VERIFIED 34,35; Object_Name strings UNVERIFIED]
+- Common inputs (FCU, HPU, RTU): AI1 Space Sensor, AI2 Space Setpoint Offset, AI3 Discharge Air Temperature, AI4 Outdoor Air Temp, AI5 Space Humidity, AI7 Analog Input #7, AI8 Analog Input #8.
+- FCU 2-pipe adds AI6 Supply Water Temperature and BI7 Fan status; FCU 4-pipe, HPU and RTU use BI6 Fan status. BAC-9311 adds AI9 Duct Pressure (internal); on BAC-9311 RTU, AI7 is Economizer Feedback.
+- Column alignment of some FCU and HPU rows was ambiguous in the source: treat those as [LIKELY 34] until checked against the PDF.
+
+| Object | FCU 2-pipe | FCU 4-pipe | HPU | RTU |
+|---|---|---|---|---|
+| AO7 | Analog Heat/Cool Valve | Analog Cooling Valve | Analog Output #7 | Analog Cooling Output |
+| AO8 | Auxiliary Heat (prop.) | Analog Heating Valve | Analog Output #8 | Analog Heating Output |
+| AO9 | Analog Output #9 | Analog Output #9 | Economizer Output | Economizer Output |
+| AO10 | Fan Speed Control | Fan Speed Control | Analog Output #10 | Analog Output #10 |
+| BO1 | Fan Low Speed | Fan Low Speed | Fan Start - Stop | Fan Start - Stop |
+| BO2 | Fan Medium Speed | Fan Medium Speed | Stage 1 Compressor | Cool Stage 1 |
+| BO3 | Fan High Speed | Fan High Speed | Stage 2 Compressor | Cool Stage 2 |
+| BO4 | Binary Heat/Cool Valve | Binary Cooling Valve | Reversing Valve | Binary Output #4 |
+| BO5 | Auxiliary Heat (on/off) | Binary Heating Valve | Auxiliary Heat | Heating Stage 1 |
+| BO6 | Binary Output #6 | Binary Output #6 | Binary Output #6 | Heating Stage 2 |
+
+- BAC-9311 in VAV mode [VERIFIED 34]: AI1 Space Sensor, AI2 Space Setpoint Offset, AI3 Discharge Air Temperature, AI4-AI7 Analog Input #4-#7, AI8 Primary Damper Position, AI9 Primary Duct Pressure, AO7 Analog Heat, AO8 Fan Speed, BO1 Fan, BO2-BO4 Heating Stage 1-3, BO5 Primary Damper CW, BO6 Primary Damper CCW.
+
+#### FlexStat BAC-12/13/14xxxx: instance meanings (firmware-dependent)
+- **Caution: instance meanings have shifted across firmware.** In the 2010 factory programs AV40 was not space temperature; in the current Operation Guide it is. Read Object_Name from the device; do not hard-code these tables [VERIFIED 18; LIKELY 36].
+- Current Operation Guide 91301902U, instance-to-function as printed [VERIFIED 18]:
+
+| Object | Function | Object | Function |
+|---|---|---|---|
+| AI1 | Space temp (onboard) | AV40 | Space temp (Space Temp alarm and trend log #1) |
+| AI2 | Fan status (or unused) | AV78 | CO2 level (higher of internal/external) |
+| AI3 | Mixed air temp (low-limit source before R2.1.0.18) | AV80 / AV81 / AV82 | `COOLING INTG` / `HEATING INTG` / `ECON INTG` |
+| AI4 | Outside air temp | BI6 | Motion sensor |
+| AI5 | Space humidity | BV4 | Low Limit Alarm |
+| AI7 | Remote space temp | BV5 | Fan Fail Alarm |
+| AI9 | External CO2 sensor (SAE-10xx) | BV24 | Motion sensor occupancy override |
+| AI10 | Onboard CO2 sensor | BV35 | Motion sensor occupancy standby |
+| AV17 | Comp OAT Low (compressor lockout) | BO6 | Economizer on/off relay (BAC-1xxx63 RTU) |
+| AV22 / AV23 | Humidity / OAT (display mappings of AI5 / AI4) | AO9 | Modulating economizer output |
+
+- 2010 factory-program aliases, firmware R1.3.0.4 [LIKELY 36]. These are Control Basic aliases, **not** Object_Name strings, and old firmware:
+  - AI1 `SPACE_TEMP`. AV1 `MIN_DEADBAND`, AV2 `ACT_CLG_STPT`, AV3 `ACT_HTG_STPT`, AV4 `UNOCC_CLG_STPT`, AV5 `UNOCC_HTG_STPT`, AV6 `DEADBAND`, AV7 `MIN_CLG_STPT`, AV8 `MAX_HTG_STPT`, AV11 `ECON_ENABLE_TEMP`, AV12 `STAGE_DELAY`, AV13 `FAN_SHUTOFF_DELAY`, AV14 `AUX_HEAT_DELAY`, AV15 `DEHUM_STPT`, AV16 `OVRD_TIMER`, AV17 `COMP_OAT_LL`, AV20 `OCC_CLG_STPT`, AV21 `OCC_HTG_STPT`, AV22 `SPACE_HUM`, AV23 `OAT`, AV26 `CURRENT_MODE_STPT`, AV27 `UI_STPT`, AV29 `CLG_VALVE_NEED`, AV30 `HTG_VALVE_NEED`, AV33 `MIN_STPT_DIFF`.
+  - MSV1 `APP_MAIN_TYPE`, MSV2 `APP_SUB_TYPE`, MSV3 `FAN_CONTROL_OPTION`, MSV4 `OAD_OPTION`, MSV5 `FAN_STATUS_OPTION`, MSV6 `AUX_HEAT_OPTION`, MSV7 `SYSTEM_MODE`, MSV8 `FAN_SPEED_OUTPUT`.
+  - BV1 `OCC_MODE`, BV2 `STPT_OVRD`, BV3 `ECON_MODE`, BV4 `LOW_ALARM`, BV5 `FAN_ALARM`, BV7 `HTG_CLG_MODE`, BV8 `COMP_LOCKOUT`, BV14 F/C selection, BV19 `VALVE_TYPE`, BV20 `DEHUM_ENABLE`. LOOP1 `CLG_LOOP`, LOOP2 `HTG_LOOP`, LOOP3 OAD/MAT loop, LOOP4 `DEHUM_HTG_LOOP`.
+  - AHU outputs: AO7 `CLG_VLV`, AO8 `HTG_VLV`, AO9 `OA_DAMPER`, BO1 `FAN`.
+  - RTU outputs: BO1 `FAN`, BO2 `COOL1` (reversing valve in HP), BO3 `COOL2` (`COMP1` in HP), BO4 `HEAT1` (`COMP2` in HP), BO5 `HEAT2` (`AUX_HT` in HP), BO6 emergency heat or economizer enable, AO9 `OA_DAMPER`.
+  - FCU 4-pipe: AO7 `CLG_VLV`, AO8 `HTG_VLV` (modulating), BO4/BO5 two-position cool/heat valves, BO1-BO3 fan speeds. FCU 2-pipe: AI3 `WATER_TEMP`, AO7 modulating valve, BO4 two-position valve.
+
+#### Conquest FlexStat BAC-19xxxx: DCV objects only [VERIFIED 37]
+- AV1 is space temp on BAC-19xxxx. Other objects not documented here.
+- Defaults in brackets: AV57 CO2 Level `ROOM_CO2` (0 ppm), AV58 CO2 Basic Deadband (200), AV59 CO2 Basic Setpoint (1200), AV60 Standard DCV Baseline, outside CO2 (380), AV61 Standard DCV Start Point (580), AV62 Standard DCV Max CO2 (980), MSV12 DCV Mode None / Basic / Standard (None).
 
 ## Tools and files
 
@@ -99,6 +219,23 @@ Upper case with spaces. Use for tagging.
 - Points list: KMC Connect exports Table View and Trend Viewer to CSV (column layout not documented) [VERIFIED 6]. Commander has "Download CSV" in Trends, Reports, Data Explorer [VERIFIED 7].
 - OPC flavour (DA vs UA) in KMC Connect: not documented [VERIFIED 5 that the service exists].
 - FlexStat firmware: HTO-1104 kit; remove the WD jumper during the update [VERIFIED 18].
+- KMC Workbench: "Niagara 4-based", Windows only; no specific N4 version published [VERIFIED 42].
+
+### Compatibility and upgrade rules
+| Item | Rule | Tag |
+|---|---|---|
+| Converge GFX vs Niagara 4.15 | CONVERGE-GFX, -GFX-3P, -GFX-SUP, -GFX-SUP-3P unsupported after 1 Sept 2025 and "will stop functioning" from Niagara 4.15. **Known-bad upgrade: do not move a station using Converge GFX to N4.15+.** Converge (non-GFX) minimum Niagara version: not documented | [VERIFIED 41] |
+| Gen5/Gen6 Conquest | Use KMC Connect **R1.0.16.20** (21 Nov 2024) or later: full Gen5/Gen6 interchangeability and Gen6 knowledgebase | [VERIFIED 6] |
+| Niagara compatibility mode | Only in Conquest firmware **R1.2.0.9+**, and needs Connect 1.0.10.4+ (May 2018) | [VERIFIED 6] |
+| Conquest firmware commit | The update does not apply until the device restarts. Connect 1.0.10.4+ has "Auto Commit and Restart"; the Output window logs old and new firmware versions | [VERIFIED 6] |
+| Firmware Update Manager | Before Connect **R1.0.13.8** (Mar 2020) it did not cancel correctly on error. R1.0.16.22 (June 2025) adds more unspecified firmware-upgrade fixes | [VERIFIED 6] |
+| FlexStat BAC-19xxxx | First config page in Connect R1.0.15.5 (Jan 2022); Application Library support in R1.0.16.15 (Apr 2024) | [VERIFIED 6] |
+| Conquest Custom Applications | Before Connect R1.0.16.15, deploying failed to write table objects | [VERIFIED 6] |
+| SimplyVAV audit | Auditing BAC-8000 controllers broken before Connect 1.0.11.12 (Aug 2019) | [VERIFIED 6] |
+| HTO-1105 flash pod | Does **not** support firmware upgrades to FlexStat or SimplyVAV | [VERIFIED 40] |
+| FlexStat firmware (Firmware Upgrade Tool Rev H) | Use an isolated USB hub or a laptop on battery (ground loop); remove the WD jumper; custom Control Basic may be halted afterwards depending on autorun | [VERIFIED 40] |
+| Conquest / STE-9000 firmware (Rev H tool) | Disconnect network connections; remove the cover on BAC-5900/9300; STE-9000 must sit on the ROOM SENSOR jack of a powered Conquest; **do not click Cancel** after Replace Firmware or firmware may corrupt | [VERIFIED 40] |
+| FlexStat low-limit alarm | Firmware R2.1.0.18 moved the low-limit alarm source from AI3 (MAT) to the DAT sensor; FDD rules must check firmware | [VERIFIED 18] |
 
 ## Priorities and overrides
 
@@ -137,6 +274,10 @@ Upper case with spaces. Use for tagging.
 ### KMC Commander [VERIFIED 7]
 - Alarm types: Point Value, Gateway Status, Network Status, Device Status, Point Status.
 - Cloud loss: yellow triangle at 5 min-1 h, red after more than 1 h.
+
+### FlexStat alarm objects
+- BV4 Low Limit Alarm, BV5 Fan Fail Alarm; AV40 is the Space Temp alarm object on current firmware [VERIFIED 18].
+- Low-limit source is MAT (AI3) before firmware R2.1.0.18 and DAT from R2.1.0.18 on [VERIFIED 18].
 
 ### Wiring checks
 - Multimeter: A-B about 0.2 VDC; each leg to ground 2.0-2.5 VDC [VERIFIED 28].
@@ -177,6 +318,9 @@ Upper case with spaces. Use for tagging.
 10. Make a .bnd backup per controller in KMC Connect (or a scheduled .bbk) after programming [VERIFIED 5,6].
 11. Commander sites: review write priorities (manual 8, schedule 16, holiday 15) and raise schedule/holiday priority where KMC recommends [VERIFIED 7,30].
 12. Before handover, read Priority_Array on commandable points and clear leftover priority-8 writes; Commander manual writes and override schedules share priority 8 [VERIFIED 7,30]. Priority-array polling in Commander defaults to 60 min and 0 turns it off [VERIFIED 30].
+13. Firmware: commit and restart after a Conquest update (or use Auto Commit and Restart); never click Cancel in the Firmware Upgrade Tool after Replace Firmware; do not use the HTO-1105 pod on FlexStat or SimplyVAV [VERIFIED 6,40].
+14. Before a Niagara upgrade, check whether the station uses Converge GFX; do not take it to N4.15+ [VERIFIED 41].
+15. SimplyVAV: set the integration to poll, not COV [VERIFIED 26]. Map points by model family (tables in Programming workflow) and confirm names on the device.
 
 ## Known problems
 
@@ -193,6 +337,17 @@ Upper case with spaces. Use for tagging.
 - Converge does not configure the field controllers for you; KMC tools reportedly lock when the JACE SMA lapses; a "six programs" limit; BAC-5051 MS/TP port and mini-USB failures -> single practitioner reports; confirm with KMC. The "six programs" claim conflicts with the 10 programs on BAC-93x1ACE [LIKELY 32; VERIFIED 16 for 10].
 - "Niagara compatibility mode" on Conquest firmware R1.2.0.9+ (Connect 1.0.10.4+) -> what it changes is not documented [VERIFIED 6 that it exists].
 - KMD PID "Repeats" capped at 455 min (legacy KMD only) [VERIFIED 6].
+- Converge GFX graphics dead after a Niagara upgrade -> Converge GFX stops functioning from N4.15 (unsupported after 1 Sept 2025) -> stay below 4.15 or replace the graphics before upgrading [VERIFIED 41].
+- Conquest still on old firmware after a "successful" update -> update not committed until restart -> restart, or use Auto Commit and Restart (Connect 1.0.10.4+) [VERIFIED 6].
+- Firmware update hangs or will not cancel cleanly -> Firmware Update Manager bug before Connect R1.0.13.8 -> upgrade Connect [VERIFIED 6].
+- Corrupt firmware on a Conquest or STE-9000 -> Cancel clicked after Replace Firmware -> never cancel; keep network disconnected and the STE-9000 on a powered Conquest's ROOM SENSOR jack [VERIFIED 40].
+- FlexStat or SimplyVAV will not take firmware from the HTO-1105 pod -> pod does not support them -> use the Firmware Upgrade Tool [VERIFIED 40].
+- FlexStat firmware upload fails or port damaged -> ground loop through the laptop -> isolated USB hub or laptop on battery; remove the WD jumper [VERIFIED 40].
+- Custom Control Basic stopped after a FlexStat firmware update -> program halted depending on autorun -> restart the program [VERIFIED 40].
+- FlexStat low-limit FDD rule misfires -> firmware R2.1.0.18+ uses DAT, not MAT (AI3), as the low-limit source -> check firmware before choosing the input [VERIFIED 18].
+- Custom Application deploy leaves tables empty, BAC-19xxxx FlexStat cannot be configured, or SimplyVAV audit fails -> KMC Connect too old (needs R1.0.16.15, R1.0.15.5 and 1.0.11.12 respectively; BAC-19xxxx App Library needs R1.0.16.15) -> upgrade Connect [VERIFIED 6].
+- SimplyVAV values never update over COV -> SimplyVAV has no DS-COV-B -> poll [VERIFIED 26].
+- Wrong points tagged after copying a VAV map between models -> instances differ by family (fan BO5 on SimplyVAV, BO6 on BAC-9001) and FlexStat instance meanings changed with firmware (AV40) -> map per model family and read Object_Name [VERIFIED 17,18,33; LIKELY 36].
 
 ## Sources
 
@@ -221,10 +376,20 @@ Upper case with spaces. Use for tagging.
 23. KMC blog, Converge: https://www.kmccontrols.com/blog/kmc-and-niagara-programming-join-together-in-kmc-converge/
 24. BAC-5051E Application Guide Rev N: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/AG_BAC-5051E_RevN.pdf
 25. Rayven KMC Commander integration page (secondary): https://www.rayven.io/solutions/data-integration-platform/bms-integration/kmc-commander-integration
-26. SimplyVAV PICS / BTL 24127 (not read): https://www.bacnetinternational.net/catalog/manu/kmc%20controls/PIC_SimplyVAV_BAC-8xxx_RevA.pdf ; https://www.bacnetinternational.net/btl/listings/kmc%20controls/BTL_Listing_24127_KMC_SimplyVAV.pdf
-27. FlexStat BTL listing 23910 (not read): https://www.bacnetinternational.net/btl/listings/kmc%20controls/0pq87h-BTL_Listing_23910_KMC_Flexstat.pdf
+26. SimplyVAV PICS Rev A (03-14-14) and BTL Listing 24127: https://www.bacnetinternational.net/catalog/manu/kmc%20controls/PIC_SimplyVAV_BAC-8xxx_RevA.pdf ; https://www.bacnetinternational.net/btl/listings/kmc%20controls/BTL_Listing_24127_KMC_SimplyVAV.pdf
+27. BTL Listing 23910, KMC FlexStat: https://www.bacnetinternational.net/btl/listings/kmc%20controls/0pq87h-BTL_Listing_23910_KMC_Flexstat.pdf
 28. KMC, Guide for Troubleshooting MSTP Network w/ Multimeter: https://www.KMCcontrols.com/wp-content/uploads/kmc_documents/Guide-for-Troubleshooting-MSTP-Network-w-Multimeter_5-18.pdf
 29. KMC TB210331A AppStat Network Comm Diag: https://www.KMCControls.com/wp-content/uploads/kmc_documents/TB210331A_AppStat-Network-Comm-Diag.pdf
 30. KMC Commander, Protocol Settings: https://docs.kmccommander.com/Content/Settings/Protocol-Settings.htm
 31. KMC blog, Introducing KMC Connect Lite: https://www.kmccontrols.com/blog/introducing-kmc-connect-lite/
 32. r/BuildingAutomation "KMC with Niagra opinions" (mirror copy, practitioner): https://lr.in.psf.lt/r/BuildingAutomation/comments/1hddh7w/kmc_with_niagra_opinions
+33. KMC BAC-9000 Installation Guide 921-019-01N: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/IO_BAC-9000_92101901N.pdf
+34. KMC BAC-9300 Series Installation Guide 925-019-02G (mirror): https://manualmachine.com/kmccontrols/bac9301rtu/22775668-installation-manual
+35. KMC BAC-9300ACE Installation Guide 925-019-08B: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/IO_BAC-9300ACE_B.pdf
+36. KMC FlexStat Control Basic Programs Reference R1304: https://www.KMCcontrols.com/wp-content/uploads/kmc_documents/FlexStat_Control_Basic_Programs_Reference_R1304.pdf
+37. KMC BAC-19xxxx FlexStat Application Guide AG200824C: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/AG_BAC-19xxxx_Application_Guide_AG200824C.pdf
+38. BTL Listing 31362, KMC Conquest II: https://www.bacnetinternational.net/btl/listings/kmc%20controls/BTL_Listing_31362_KMCControls_ConquestII.pdf
+39. BTL Listing 31358, KMC BAC-5051AE: https://www.bacnetinternational.net/btl/listings/kmc%20controls/BTL_Listing_31358_KMCControl_ConquestII.pdf
+40. KMC Firmware Upgrade Tool Installation and Operation Rev H: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/INSTALLATION-AND-OPERATION-Firmware-Upgrade-Tool-RevH.pdf
+41. KMC TB250619 Converge GFX End-of-Life: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/TB250619_KMC-Converge-GFX-End-of-Life-Announcement.pdf
+42. KMC Workbench datasheet 910-035-14D: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/DS_KMC_Workbench_91003514D.pdf
