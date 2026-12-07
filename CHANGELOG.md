@@ -1,5 +1,48 @@
 # Changelog
 
+## 1.5.0 (2026-12)
+
+Vendor bolt-ons and field tools. Tested against simulated controllers only; vendor facts come from
+published manuals, PICS and BTL listings and carry a VERIFIED / LIKELY / UNVERIFIED status.
+
+- **Vendor bolt-ons** (`vendors/`), on automatically when a station's controller is recognised (BACnet vendor
+  ID, vendor name or model), or listed in `vendors.enabled`:
+  - **Honeywell**: classic Spyder (APDU 206, no segmentation, no COV), Stryker VAV (fixed AV-1xxx map),
+    IRM-platform controllers (factory instance 4194302 flagged) and WEBs/Optimizer supervisors.
+  - **Johnson Controls Facility Explorer**: FX-PC, FX80/FX90, CCT; JCI's priority table; MS/TP MAC 0-3 and
+    the DIP-128 wireless-mode trap flagged in network scans.
+  - **KMC**: Conquest, FlexStat, SimplyVAV, BAC-5051E router (duplicate factory instance 5051 flagged),
+    Commander priority use.
+  - **Distech**: ECLYPSE and ECB, the 364000 + MAC instance rule, and read-only ECLYPSE REST actions.
+  - **iSMA CONTROLLI**: MAC36, AAC20, FCU, I/O modules (uptime and watchdog checks, 826000 + MAC rule).
+  - **Phoenix Contact**: ILC 2050/2250 BI (Niagara), CATAN, EMpro, and read-only PLCnext REST variables.
+  - Each has a field guide by topic (`vendor_guide`): identification, addressing and MS/TP, programming
+    workflow, tools and files, priorities, diagnostics, APIs, commissioning checklist, known problems, sources.
+- **New tools**: `vendor_info`, `vendor_checks`, `vendor_guide`, `vendor_api` (read-only; credentials from
+  environment variables), `import_points_list` / `compare_points_list` (EDE, CSV, Excel), `override_sweep`,
+  `network_scan`, `device_inventory`, `check_clock`, `alarm_audit`, `export_points_list` (CSV, Excel, EDE),
+  `snapshot_settings` / `compare_settings`.
+- Vendor priority use is shown next to every override, and `vendor_info` warns when this tool's write
+  priority is a slot the vendor's own tools also use.
+- The device object read now includes the vendor ID, max APDU, segmentation and database revision; identity
+  changes (firmware, program downloads) are logged.
+- `sim_jace.py --vendor-id/--vendor-name/--model/--firmware` to impersonate a vendor's controller.
+- **Built-in application point names** feed auto-tagging when the product line is detected (about 120 names):
+  KMC SimplyVAV, Distech ECB-VAV/VAVS preloaded VAV, iSMA FCU, AAC20 AHU and VAV14-IP apps, Honeywell IRM
+  (Eff/Ext/Hw/Cfg names; IRM's 'Hw' read as hardware input, not hot water) and the JCI CCT naming grammar
+  (ZN-T, ZNT-SP, ZN-Q, DAP-SP, SF-C ...). Spyder mandatory diagnostics are kept out of tagging and its alarm and
+  configuration-error objects are read as health points.
+- **Version rules** checked against what devices report (vendor checks and network scans): Conquest Niagara
+  mode (R1.2.0.9), FlexStat low-limit source (R2.1.0.18), MAC36PRO 4.10.6 upgrade path, MAC36NL end of line,
+  VAV14-IP nEE OS 1.7.0, AAC20 BACnet firmware.
+- PICS/BTL limits per line (IRM segmentation window 4 and 150 COV subscriptions, FX-PC window 1, SimplyVAV and
+  nano EDGE ENGINE without COV ...), Distech VPACC fault status as a vendor check, AAC20's own override at
+  priority 8, and devices left at instance 4194303 flagged in network scans.
+- Vendor web APIs are read-only by construction: GET only (plus POST to a fixed list of login paths),
+  no redirects followed, credentials only over https and never in the url or config file.
+- Sweeps and network scans run beside the command queue and take the BACnet lock per batch, so an override,
+  release or live read is never held up behind one.
+
 ## 1.4.0 (2026-12)
 
 Easier install. Tested against the simulator only.

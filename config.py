@@ -178,6 +178,8 @@ DEFAULTS: dict[str, Any] = {
         "temp_c_range": [-45.0, 130.0],
         "humidity_range": [0.0, 100.0],
     },
+    # Vendor bolt-ons (vendors/): auto uses the ones whose devices answer; none; or a list of ids
+    "vendors": {"enabled": "auto"},
     "tagging": {
         # Points matching these patterns are resolved as excluded, with the
         # reason given. Checked against the BACnet object name.
@@ -444,6 +446,11 @@ def validate(cfg: Config) -> None:
     cur = str((cfg.data.get("energy") or {}).get("currency") or "CAD")
     if not re.fullmatch(r"[A-Za-z]{3}", cur):
         raise ConfigError(f"{_where(cfg)}energy.currency must be a three-letter currency code such as CAD or USD")
+    import vendors
+
+    problem = vendors.validate(cfg)
+    if problem:
+        raise ConfigError(f"{_where(cfg)}{problem}")
     sched = cfg.data["writes"].get("schedules") or {}
     if not isinstance(sched, dict):
         raise ConfigError(f"{_where(cfg)}writes.schedules must be a mapping of schedule name -> options")

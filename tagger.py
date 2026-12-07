@@ -626,8 +626,8 @@ def ensure_equip(conn: sqlite3.Connection, cfg, equip: dict, source: str = "rule
     return equip["id"]
 
 
-def _exclusion(cfg, name: str) -> str | None:
-    for rule in cfg["tagging"].get("exclude") or []:
+def _exclusion(cfg, name: str, extra: list[dict] | None = None) -> str | None:
+    for rule in list(cfg["tagging"].get("exclude") or []) + list(extra or []):
         try:
             if re.search(rule["pattern"], name):
                 return rule.get("reason") or "excluded by pattern"
@@ -644,7 +644,15 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
     """
     import quality
 
-    abbrev = load_abbrev(conn)
+    import vendors
+
+    row = conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
+    extras = vendors.tagging_extras(cfg, db.jl(row["value"]) if row else {})
+    # vendor tokens add to the vocabulary; a detected product line may re-read a built-in token (IRM 'Hw' is a
+    # hardware input, not hot water); the site's own abbreviations always win
+    site = {r["token"].lower(): r["expansion"].split() for r in conn.execute("SELECT token, expansion FROM abbrev")}
+    abbrev = {**extras["abbrev"], **load_abbrev(None), **extras["abbrev_override"], **site}
+    equip_rules = list(cfg["tagging"].get("equip_rules") or []) + extras["equip_rules"]
     threshold = float(cfg["tagging"].get("auto_accept_confidence", 0.85))
     where = "present=1"
     params: list[Any] = []
@@ -664,7 +672,7 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
             if point["tag_status"] == "excluded" and src_now.get("_exclude") == "manual":
                 continue
             summary["processed"] += 1
-            reason = _exclusion(cfg, point["name"])
+            reason = _exclusion(cfg, point["name"], extras["exclude"])
             if reason:
                 conn.execute(
                     "UPDATE points SET tag_status='excluded', exclude_reason=?, tags='{}', tag_src=?, "
@@ -673,7 +681,13 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
                 )
                 summary["excluded"] += 1
                 continue
-            proposal = infer(point, abbrev, cfg["tagging"].get("equip_rules"))
+            hint = extras["name_hints"].get(vendors.hint_key(point["name"]))
+            if hint:
+                # a built-in application name the vendor documents: read it as the plain description says
+                proposal = infer({**dict(point), "name": hint[0]}, abbrev, equip_rules)
+                proposal.notes.insert(0, f"known application point ({hint[1]}): read as '{hint[0]}'")
+            else:
+                proposal = infer(point, abbrev, equip_rules)
             nrow = conn.execute("SELECT tags FROM niagara_tags WHERE point_id=?", (point["id"],)).fetchone()
             niagara = db.jl(nrow["tags"]) if nrow else {}
             tags, src, conflicts = merge_tags(proposal.tags, niagara)

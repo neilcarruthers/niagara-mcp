@@ -144,6 +144,9 @@ It starts at logon with no window and restarts after a failure. Close the `run_p
 | Commissioning | `cx_save_plan`, `cx_list_plans`, `cx_get_plan`, `cx_run_passive`, `cx_propose_test`, `cx_confirm_test`, `cx_report` |
 | Energy | `energy_summary` |
 | Reports | `building_report` |
+| Field checks | `override_sweep`, `network_scan`, `device_inventory`, `check_clock`, `alarm_audit`, `snapshot_settings`, `compare_settings` |
+| Points lists | `export_points_list` (CSV, Excel, EDE), `import_points_list`, `compare_points_list` |
+| Vendor bolt-ons | `vendor_info`, `vendor_checks`, `vendor_guide`, `vendor_api` |
 
 Values come from the last poll (60 s by default). `read_point` with `live=true` forces a fresh BACnet read.
 
@@ -165,6 +168,37 @@ MCP is an open standard and this is a plain stdio server, so it is not tied to C
 - **Claude Code, VS Code (Copilot), Cursor, Windsurf, Cline, Gemini CLI** and others: `niagara_setup.py register --client print` prints the snippet or command for each, with this folder's paths filled in.
 
 The safety model does not depend on the client. The allowlist, priority floor, one-time confirm tokens and audit log are enforced by the server and the poller. How well the two-step preview and confirm works still depends on the model following the server's instructions, and has only been tried with Claude.
+
+## Vendor bolt-ons
+
+Optional modules in `vendors/` that know one manufacturer's controllers: **Honeywell** (WEBs/Optimizer, classic Spyder, Stryker, IRM), **Johnson Controls Facility Explorer** (FX-PC, FX80/FX90, CCT), **KMC** (Conquest, FlexStat, SimplyVAV), **Distech** (ECLYPSE, ECB), **iSMA CONTROLLI** (MAC36, AAC20, FCU, I/O modules) and **Phoenix Contact** (ILC BI, CATAN, PLCnext).
+
+A bolt-on turns on by itself when the station's controller is recognised by its BACnet vendor ID, vendor name or model (`vendors.enabled: auto`), or you list the ones you want. When on, it:
+
+- names the product line and its BACnet behaviour (APDU size, segmentation, COV, the priorities the vendor's own tools use) in `vendor_info`, and warns when this tool's write priority is one of them
+- reads the documented names of the product line's built-in applications (SimplyVAV, ECB-VAV, iSMA FCU/AHU/VAV, Honeywell IRM, JCI CCT naming) for auto-tagging, and leaves its diagnostic objects out
+- checks the firmware or software a device reports against known version problems
+- adds checks to `vendor_checks` (iSMA watchdog armed, IRM factory instance, Spyder limits) and notes to `network_scan` (duplicate KMC router instances, JCI controllers with DIP 128 left on, Distech/iSMA instances that no longer match the MAC)
+- carries a field guide by topic (`vendor_guide distech "MS/TP"`): identification, addressing and MS/TP, programming workflow, tools and files, priorities, diagnostics, APIs, commissioning checklist, known problems and sources
+- for Distech ECLYPSE and Phoenix PLCnext, reads the controller's own web API (`vendor_api`), read-only, with credentials in environment variables named in `config.yaml`
+
+Every vendor fact is marked VERIFIED (vendor document, PICS, BTL listing or the ASHRAE vendor ID list), LIKELY (credible secondary source) or UNVERIFIED, and Claude is told to say so. Which vendor ID a device actually reports is often not published, so detection also uses the vendor-name and model strings. The bolt-ons have been tested against a simulator playing each vendor, not against the vendors' hardware; anything odd is more likely the bolt-on than the controller.
+
+A new vendor is one file: subclass `VendorProfile` in `vendors/<id>.py` (set `PROFILE`), and add `vendors/guides/<id>.md`.
+
+## Field checks
+
+Tools any station gets, built from what techs repeat on every job:
+
+| Tool | What it does |
+| --- | --- |
+| `override_sweep` | Reads every commandable point's priority array, relinquish default and out-of-service flag in one pass. Shows what is in hand and at which priority (with the ASHRAE or vendor meaning), anything at priorities 1-7, priority-8 overrides not placed through this tool, and setpoints that fall back to 0. |
+| `network_scan` | Who-Is across the network, MS/TP trunks included: duplicate instances, MAC gaps and duplicates per trunk, slave-only MACs above 127, devices that stopped answering, and each device's bolt-on. |
+| `device_inventory` | Vendor, model, firmware, database revision, max APDU and segmentation, with every change since the poller started watching (a firmware update or program download shows up). |
+| `check_clock` | The controller's clock against this computer's, in the site time zone: drift, an hour out (DST or zone), and the BACnet UTC offset and DST flag. |
+| `alarm_audit` | The points making most of the alarms, chatter (cleared within a minute), and alarms still open. |
+| `snapshot_settings` / `compare_settings` | Save identity and writable values before a controller swap, firmware update or download, then compare after. |
+| `export_points_list` / `import_points_list` / `compare_points_list` | Export the station's points (CSV, Excel, or BACnet EDE for other tools); import the engineering points list (EDE, CSV, Excel) and see what is missing, extra, renamed or in different units. |
 
 ## Several stations, and controllers that are not JACEs
 
@@ -421,8 +455,10 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 | `energy.py` | Meter discovery and energy summaries. |
 | `report.py`, `install_report_task.ps1` | Building health report, and its weekly scheduled task. |
 | `sim_jace.py`, `config.sim.yaml`, `config.multi.yaml` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller) and configs for one and two stations. |
-| `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_energy.py`, `test_s223.py`, `test_setup_tools.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
+| `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_energy.py`, `test_s223.py`, `test_setup_tools.py`, `test_vendors.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
 | `setup.bat` / `setup.ps1`, `setup.sh` | One-step install for Windows, and for Linux/macOS; runs the wizard the first time. |
+| `vendors/` | Vendor bolt-ons (`honeywell.py`, `jci.py`, `kmc.py`, `distech.py`, `isma.py`, `phoenix.py`), their field guides (`guides/`), points-list importers and the framework (`base.py`). |
+| `fieldtools.py`, `vendor_common.py` | Override sweep, network scan analysis, clock check, alarm audit, exports and snapshots; vendor-neutral checks. |
 | `niagara_setup.py`, `doctor.bat` | Setup wizard (`init`), AI-client registration (`register`) and the health check (`doctor`). |
 | `run_poller.bat`, `run_sim.bat`, `run_poller_sim.bat`, `install_poller_task.ps1` | Windows helpers: poller in a window, simulator, always-on scheduled task. |
 
@@ -445,7 +481,7 @@ Run `doctor.bat` first: it checks each of these and names the fix.
 
 ## What has been tested, and what has not
 
-Tested: the full stack against simulated controllers on Linux with Python 3.13 and 3.14, through a real MCP client over stdio. `e2e_sim.py` (84 checks) covers the original tools. `e2e_features.py` covers two stations at once: alarms, schedule edits and refusals, per-station overrides, fault rules, passive and active commissioning, and reports. The offline suites also pass. CI runs all of them on every push.
+Tested: the full stack against simulated controllers on Linux with Python 3.13 and 3.14, through a real MCP client over stdio. `e2e_sim.py` (84 checks) covers the original tools. `e2e_features.py` covers two stations at once: alarms, schedule edits and refusals, per-station overrides, fault rules, passive and active commissioning, and reports. `e2e_vendors.py` (45 checks) covers the vendor bolt-ons and field checks against a simulated ECLYPSE. The offline suites also pass. CI runs all of them on every push.
 
 The alarms, schedules, multi-station support, fault detection, commissioning, reports and 223P export have **only been tested against the simulator**. Before relying on them, try each one on a bench JACE.
 
@@ -460,6 +496,7 @@ Not tested, because it needs your machine or station:
 - Drawing extraction accuracy. The graph code is tested with a hand-written extract.
 - Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them. In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
 - Controllers other than the simulator, including MS/TP devices behind a router.
+- The vendor bolt-ons against each vendor's hardware: detection strings, the ECLYPSE and PLCnext web APIs (paths are from the vendors' documentation; their JSON has not been seen), and the network-scan rules on real MS/TP trunks.
 
 ## Design notes
 

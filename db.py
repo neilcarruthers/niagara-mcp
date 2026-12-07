@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 OBJ_SHORT = {
     "analog-input": "AI", "analog-output": "AO", "analog-value": "AV",
@@ -26,6 +26,39 @@ SHORT_OBJ = {v: k for k, v in OBJ_SHORT.items()}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+-- priority array / relinquish default / out-of-service of commandable points (override_sweep)
+CREATE TABLE IF NOT EXISTS command_state (
+    point_id INTEGER PRIMARY KEY,
+    priority_array TEXT, relinquish_default TEXT, out_of_service INTEGER, ts REAL
+);
+
+-- devices that answered Who-Is (network_scan)
+CREATE TABLE IF NOT EXISTS network_devices (
+    address TEXT NOT NULL, device_instance INTEGER NOT NULL,
+    vendor_id INTEGER, name TEXT, vendor TEXT, model TEXT, software TEXT,
+    first_seen REAL, last_seen REAL, seen INTEGER NOT NULL DEFAULT 0, missed INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (address, device_instance)
+);
+
+-- changes in the station's identity: firmware, software, model, database revision (device_inventory)
+CREATE TABLE IF NOT EXISTS device_changes (
+    id INTEGER PRIMARY KEY, ts REAL NOT NULL, field TEXT NOT NULL, old TEXT, new TEXT
+);
+
+-- named snapshots of identity and writable values, for controller swaps (snapshot_settings)
+CREATE TABLE IF NOT EXISTS settings_snapshots (
+    label TEXT PRIMARY KEY, ts REAL NOT NULL, data TEXT NOT NULL
+);
+
+-- the points list an engineering tool says the station should have (import_points_list)
+CREATE TABLE IF NOT EXISTS imported_points (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    object_type TEXT, instance INTEGER, device_instance INTEGER,
+    description TEXT NOT NULL DEFAULT '', units TEXT NOT NULL DEFAULT '',
+    settable INTEGER, extra TEXT NOT NULL DEFAULT '{}'
+);
 
 CREATE TABLE IF NOT EXISTS sites (
     id TEXT PRIMARY KEY, dis TEXT, tz TEXT, tags TEXT NOT NULL DEFAULT '{}'
