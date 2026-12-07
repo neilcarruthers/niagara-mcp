@@ -46,6 +46,18 @@ def ids() -> list[str]:
     return list(registry())
 
 
+def resolve(name: Any) -> str | None:
+    """A bolt-on id from its id or one of its aliases ('metasys' -> 'jci')."""
+    key = str(name or "").strip().lower()
+    reg = registry()
+    if key in reg:
+        return key
+    for pid, prof in reg.items():
+        if key in (a.lower() for a in prof.aliases):
+            return pid
+    return None
+
+
 def settings(cfg: Any) -> dict:
     return cfg.get("vendors") or {}
 
@@ -61,6 +73,10 @@ def detect(info: dict | None) -> list[dict]:
         score, why, line = prof.match(info or {})
         if score > 0:
             out.append({"id": prof.id, "score": score, "reason": why, "line": line})
+    # A device whose BACnet vendor ID or vendor name one bolt-on claims belongs to that vendor: drop other bolt-ons that
+    # matched on the model string alone (e.g. Reliable "MP-C" vs Schneider "MP-C-24A").
+    if any(d["score"] >= 0.85 for d in out):
+        out = [d for d in out if d["score"] >= 0.85]
     return sorted(out, key=lambda d: -d["score"])
 
 
@@ -76,8 +92,8 @@ def active(cfg: Any, info: dict | None) -> list[tuple[VendorProfile, ProductLine
     chosen = [setting] if isinstance(setting, str) else list(setting)
     out = []
     for vid in chosen:
-        prof = reg.get(str(vid).lower())
-        if prof is None:
+        prof = reg.get(resolve(vid) or "")
+        if prof is None or any(p is prof for p, _, _ in out):  # unknown, or named twice (jci and metasys)
             continue
         d = hits.get(prof.id)
         out.append((prof, d["line"] if d else None, d["reason"] if d else "enabled in config.yaml"))
@@ -91,10 +107,10 @@ def validate(cfg: Any) -> str | None:
     if isinstance(setting, str):
         if setting.lower() in ("auto", "none", "off"):
             pass
-        elif setting.lower() not in known:
+        elif resolve(setting) is None:
             return f"vendors.enabled: unknown bolt-on {setting!r}. Known: auto, none, {', '.join(sorted(known))}"
     elif isinstance(setting, list):
-        bad = [s for s in setting if str(s).lower() not in known]
+        bad = [s for s in setting if resolve(s) is None]
         if bad:
             return f"vendors.enabled: unknown bolt-on(s) {bad}. Known: {', '.join(sorted(known))}"
     elif setting not in (None, False):
@@ -102,7 +118,7 @@ def validate(cfg: Any) -> str | None:
     for vid, opts in settings(cfg).items():
         if vid == "enabled":
             continue
-        if vid not in known:
+        if resolve(vid) is None:
             return f"vendors.{vid}: no such bolt-on. Known: {', '.join(sorted(known))}"
         api = (opts or {}).get("api") if isinstance(opts, dict) else None
         if api:
@@ -146,7 +162,11 @@ def tagging_extras(cfg: Any, info: dict | None) -> dict:
 
 
 def api_client(cfg: Any, prof: VendorProfile) -> HttpApi:
-    opts = (settings(cfg).get(prof.id) or {}).get("api") or {}
+    sect: dict = {}
+    for k, v in settings(cfg).items():  # the section may sit under the id or an alias (jci / metasys)
+        if k != "enabled" and isinstance(v, dict) and resolve(k) == prof.id and (v.get("api") or not sect):
+            sect = v
+    opts = sect.get("api") or {}
     if not opts.get("url"):
         raise ApiError("config", f"No API set up for {prof.name}. Add vendors.{prof.id}.api.url to config.yaml, with "
                                  "user_env / password_env (or token_env) naming environment variables.")

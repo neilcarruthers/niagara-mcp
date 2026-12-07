@@ -67,7 +67,8 @@ class CompatRule:
 
 
 def version_tuple(text: str | None) -> tuple[int, ...] | None:
-    m = re.search(r"\d+(?:\.\d+)+|\d+", str(text or ""))
+    s = str(text or "")
+    m = re.search(r"\d+(?:\.\d+)+", s) or re.search(r"\d+", s)  # a dotted version anywhere beats a stray digit
     return tuple(int(x) for x in m.group(0).split(".")) if m else None
 
 
@@ -145,7 +146,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 # paths a bolt-on may POST to: logins only. Everything that reads uses GET; nothing writes.
-LOGIN_PATHS = (re.compile(r"^/_pxc_api/v[\d.]+/auth/(auth-token|access-token)$"),)
+LOGIN_PATHS = (re.compile(r"^/_pxc_api/v[\d.]+/auth/(auth-token|access-token)$"),
+               re.compile(r"^/api/v6/login$"))  # Metasys Server REST API v6
 
 
 class HttpApi:
@@ -258,6 +260,7 @@ class ApiAction:
 class VendorProfile:
     id: str = ""
     name: str = ""
+    aliases: tuple[str, ...] = ()  # other names a tech may use for this bolt-on (e.g. 'metasys' for jci)
     vendor_ids: tuple[int, ...] = ()  # BACnet vendor identifiers
     vendor_name_re: str = ""  # matched against vendor-name
     product_lines: tuple[ProductLine, ...] = ()
@@ -270,6 +273,9 @@ class VendorProfile:
     tools: dict[str, str] = {}  # engineering tool -> what it is / file types
     api_actions: tuple[ApiAction, ...] = ()
     compat: tuple[CompatRule, ...] = ()
+    # Vendor IDs this vendor does not own but its products may report (36 = Tridium, for Niagara-based
+    # products). A device reporting any other foreign vendor ID is not matched on its model name alone.
+    model_vendor_ids: tuple[int, ...] = (36,)
     api_default_path: str = ""
     sources: tuple[str, ...] = ()
     status_note: str = ""
@@ -288,6 +294,8 @@ class VendorProfile:
         line = None
         for pl in self.product_lines:
             if pl.model_re and re.search(pl.model_re, model, re.I):
+                if score == 0.0 and vid is not None and int(vid) not in self.model_vendor_ids:
+                    break  # another vendor's device that happens to share a model token
                 line = pl
                 if score == 0.0:
                     score, why = 0.6, f"model name {model!r}"
@@ -301,14 +309,23 @@ class VendorProfile:
         return []
 
     def compat_findings(self, info: dict) -> list[Finding]:
-        return compat_hits(self.compat, info)
+        out, seen = [], set()
+        for f in compat_hits(self.compat, info):  # a rule written once per version property reports once
+            key = f.message.split(" (reports ")[0]
+            if key not in seen:
+                seen.add(key)
+                out.append(f)
+        return out
 
     def network_notes(self, devices: list[dict]) -> list[Finding]:
         """Notes on this vendor's devices found by network_scan (address, device_instance, model ...)."""
         return []
 
     def line_quirks(self, line: ProductLine | None) -> dict:
-        return {**self.quirks, **(line.quirks if line else {})}
+        out = {**self.quirks, **(line.quirks if line else {})}
+        if line and "priorities" in self.quirks and "priorities" in line.quirks:  # line entries add to the vendor's
+            out["priorities"] = {**self.quirks["priorities"], **line.quirks["priorities"]}
+        return out
 
     def describe(self, line: ProductLine | None = None) -> dict:
         out: dict[str, Any] = {"id": self.id, "name": self.name}

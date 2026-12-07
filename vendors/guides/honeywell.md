@@ -1,7 +1,9 @@
-Honeywell in the Niagara world. Field controllers: classic Spyder BACnet (PUB/PVB) and Spyder Micro, Stryker BACnet VAV, and the IRM-platform controllers (Optimizer/Honeywell Unitary UN-RS/RL, Honeywell VAV VAA-VA, Spyder Model 5, and in EMEA CentraLine MERLIN NX, ComfortPoint Open CPO-R, WEB-RL/RS). Niagara-based supervisors: WEBs-N4/WEBs-AX, Honeywell Optimizer Supervisor, WEB-8000 JACE, Optimizer Advanced Controller.
-What "IRM" is: IRM means "integrated room management" [VERIFIED 2]. It is a controller platform (hardware plus firmware), not a separate program. You program IRM controllers inside Honeywell's Niagara 4 Workbench with the `honIrm*` modules (Irm Bacnet Device Manager, Control Manager, IRM Program wire sheets, On Board IO). Techs and trainers call that set of modules the "IRM tool" (course titles such as "Honeywell IRM Tool & Optimizer 4.14") [LIKELY 10][11]; modules verified in [9][5][6]; that "IRM tool" is only field shorthand is [UNVERIFIED].
+Honeywell in the Niagara world. Field controllers: classic Spyder BACnet (PUB/PVB) and Spyder Micro, Stryker BACnet VAV, and the IRM-platform controllers (Optimizer/Honeywell Unitary UN-RS/RL, Honeywell VAV VAA-VA, Spyder Model 5 and Model 7, and in EMEA CentraLine MERLIN NX, ComfortPoint Open CPO-R, WEB-RL/RS). Niagara-based supervisors: WEBs-N4/WEBs-AX, Honeywell Optimizer Supervisor, WEB-8000 JACE, Optimizer Advanced Controller.
+What "IRM" is: IRM means "integrated room management" [VERIFIED 2]. It is a controller platform (hardware plus firmware), not a separate program. You program IRM controllers inside Honeywell's Niagara 4 Workbench with the `honIrm*` modules (Irm Bacnet Device Manager, Control Manager, IRM Program wire sheets, On Board IO). Techs and trainers call that set of modules the "IRM tool" (course titles such as "Honeywell IRM Tool & Optimizer 4.14") [LIKELY 10][11]; Honeywell's own name for the package is "IRM Niagara Tools" (files `IRM_Tools_V_4.13.2...`) [VERIFIED 28]; modules verified in [9][5][6].
 IRM does NOT cover classic Spyder (BACnet PUB/PVB, Lon PUL/PVL) or Stryker. Those use the older Spyder Tool (`HoneywellSpyderTool` palette) and the Stryker VAV Configuration Wizard [VERIFIED 19][15].
-Not documented: whether the Optimizer Advanced Controller uses any IRM parts. It runs full Niagara 4 with standard wiresheet logic [VERIFIED 12]; "no IRM inside" is [UNVERIFIED].
+The Optimizer Advanced Controller runs full Niagara 4 with standard wiresheet logic [VERIFIED 12]; it is not an IRM field controller. The IRM Niagara Tools are installed against stations: the 2024 Unitary SRB lists them as compatible with Optimizer Supervisor and the "Advanced Plant Controller" (4.10.7.x) [VERIFIED 28]. So expect IRM tool modules in a station on those platforms, managing IRM controllers below it.
+Product status (round 4): Honeywell's US pages mark the classic Spyder BACnet VAV (PVB) and Spyder Model 5 unitary as discontinued [VERIFIED 49]; MERLIN NX, the CPO large room controller and the Optimizer Advanced Controller are marked discontinued too [VERIFIED 4][12][16]. All are still common on sites. Spyder Model 7 VAV is current (IP or MS/TP, programmed in WEBs-N4 Workbench) [VERIFIED 49]; no Model 7 part numbers or PICS were read, so it is treated as IRM-platform because the migration guide handles Models 5 and 7 as one target [LIKELY 29].
+Not covered by this bolt-on: TC500A thermostat (integration guide [50], only partly read: auto-MAC is on by default and a unique Device ID must be entered), Honeywell EBI R430, ComfortPoint CP-SPC, Excel 10 / Excel 5000 and other LON lines, and IRM Tools packages for Niagara 4.14/4.15.
 
 ## Identify it on the network
 
@@ -15,13 +17,15 @@ Not documented: whether the Optimizer Advanced Controller uses any IRM parts. It
 | 333 | Novar/Honeywell | Novar |
 
 - No separate entry exists for Honeywell GmbH (the IRM developer) [VERIFIED 1].
-- The IRM N4, CPO-R (classic IRM) and CPO-VAV2A PICS print Vendor_Identifier 17 [VERIFIED 30][31][36]. The classic Spyder PICS do not print it; "Spyder reports 17" is an assumption [UNVERIFIED 7][8]. Match on vendor ID and on Vendor_Name/Model_Name strings, log what you see, do not hard-fail on a mismatch. Whether WEBs/Optimizer stations report 36 or Honeywell's ID is not documented; check at runtime [UNVERIFIED].
+- The IRM N4, CPO-R (classic IRM) and CPO-VAV2A PICS print Vendor_Identifier 17 [VERIFIED 30][31][36]. The classic Spyder PICS do not print it; "Spyder reports 17" is an assumption [UNVERIFIED 7][8] (the four Spyder BTL listings do not print it either [14][46][47][51]); the EBI R430 PICS also prints 17 [VERIFIED 48]. Vendor_Name strings printed: "Honeywell International, Inc" (Spyder), "Honeywell International Inc." (IRM N4), "Honeywell" (WEB-8000) [VERIFIED 7][30][17]. Match on vendor ID and on Vendor_Name/Model_Name strings, log what you see, do not hard-fail on a mismatch. Whether WEBs/Optimizer stations report 36 or Honeywell's ID is not documented; check at runtime [UNVERIFIED].
 
 ### Classic Spyder and Spyder Micro
 - Unitary PUB1012S, PUB4024S, PUB6438S, PUB6438SR; VAV PVB0000AS, PVB4022AS, PVB4024NS, PVB6436AS, PVB6438NS. `-ILC` = individually licensed controller [VERIFIED 13].
-- OEM variants on the PICS: CP-UB/CP-VB (ComfortPoint), CLLY (CentraLine), CLB, -CHN [VERIFIED 7].
-- B-ASC, BTL-25150, protocol rev 4 [VERIFIED 14].
-- PICS: no segmentation, Max_APDU 206, no COV BIBBs, no proprietary objects, Max_Master read-only at 127. Objects: Device, Program, File, AI/AO/AV, BI/BO/BV; Spyder Micro adds MSV [VERIFIED 7][8].
+- OEM variants on the BTL listings: CP-UB6438S, CP-VB6438NS, CP-VB6436AS (ComfortPoint); CLLYUB6438S(R), CLLYVB6436AS, CLLYVB6438NS, CLLYUB4024S, CLLYUB1012S, CLLYVB4024NS, CLLYVB4022AS, CLLYVB0000AS (CentraLine); CLB1453S, CLB1433S, CLB1311S, CLB6438S; -CHN [VERIFIED 14][51]. No PICS prints Model_Name: what a live device reports is not documented.
+- B-ASC, BTL-25150 (2009, software 1.00), protocol rev 4 [VERIFIED 14]; Spyder Micro BTL-24379 (Dec 2011, software 7.0), rev 4 [VERIFIED 51]. Neither lists COV.
+- 2018 listings BTL-31243 and BTL-30327 (PVB0000AS, PVB4022AS with -E, -O1, -O2, -O3, optional -PACK): B-ASC, protocol rev 15, **DS-COV-B listed**; BTL-31243 firmware 1.07 (build 01), application 7.23 [VERIFIED 46][47]. Which firmware first had COV is not documented.
+- Firmware is in Firmware_Revision ("1.00 (build 9)" on PICS v17); Application_Software_Version is a build string [VERIFIED 7].
+- PICS v17 (firmware 1.00): no segmentation, Max_APDU 206, no COV BIBBs, no proprietary objects, Max_Master read-only at 127. Objects: Device, Program, File, AI/AO/AV, BI/BO/BV; Spyder Micro adds MSV [VERIFIED 7][8].
 - Object_Name and Object_Identifier writable only on the Device object [VERIFIED 7].
 - Device instance is auto-assigned when added to a WEBStation-AX project; can be changed by hand [VERIFIED 13].
 - Fingerprint: every BACnet Spyder carries the same mandatory objects AV:0-34 (HardwareID AV:0 ... UniqueID5 AV:34), whatever app is loaded [VERIFIED 19]. Table under Programming workflow > Standard application point names.
@@ -33,20 +37,23 @@ Not documented: whether the Optimizer Advanced Controller uses any IRM parts. It
 ### IRM platform
 - BTL "IRM N4" (BTL-30468, Honeywell GmbH): B-ASC, protocol rev 14; models CLMERL/CLMERS (MERLIN NX), CPO-RL/RS, AL-RL/RS, WEB-RL6N, WEB-RS5N. RL = large housing, RS = small [VERIFIED 3].
 - The ComfortPoint Open large room controller page says B-AAC rev 1.12, so listings differ by brand/version [VERIFIED 16].
-- Factory device instance 4194302 on Unitary, VAV and Spyder Model 5; Niagara assigns a real one when the device is added to a station [VERIFIED 5][6][9]. Treat any device sitting at 4194302 as an uncommissioned Honeywell IRM controller [UNVERIFIED].
+- Factory device instance 4194302 on Unitary, VAV and Spyder Model 5; Niagara assigns a real one when the device is added to a station [VERIFIED 5][6][9]. Tool guide: "each new IRM controller has assigned the factory device ID = 4194302" [VERIFIED 52]. A device sitting at 4194302 is likely an uncommissioned IRM controller [LIKELY: other vendors may use the same value].
 - IRM Workbench device type: "Irm Bacnet Device" [VERIFIED 9].
 - Newer IRM BTL listings: Unitary (UN-RS0844..., UN-RL1644..., UNI-RS0844TSB24NM, PC-RL1684MS(B)24NM) BTL-31122 and VAV (VAA-VA75I/M/T..., VAA-VA00..., WEB-VA..., CPO-VA..., CLMEVA...) BTL-31228, both FW 2.0.3.83, protocol rev 16, B-AAC, 2023 [VERIFIED 33][34].
 - IRM N4 fingerprint: proprietary object types 512 DDC Command Object, 513 Output Reference, 514 Input Reference; property 1024 DDC_Command; Device property 1026 = Bootloader Version (8-char string) [VERIFIED 30].
 - Classic (non-N4, RACL) IRM CPO-R/CLMER/AL-R/PCD7.LR fingerprint [VERIFIED 31]: proprietary object types 130 Analog Flag, 131 Binary Flag, 132 Parameter, 149 Input Terminal, 150-152 Binary/Analog/Multi-State Output Terminal, 153 Plant, 156 Sylk Wallmodule, 157 Sylk Terminal. Device properties 516 Proprietary Objects List, 520 MSTP Baudrate (R/W), 529 RACL cycle time, 567/568/569 MAC Id/Min/Max, 1012 Controller state, 1055 Commissioning Status (R/W), 1056 Application Version. Object properties 512 Plant reference, 1013 Flexlink, 1046-1048 master/slave; AI/AO 532 Tech Address, 533 Sensor Offset (R/W on AI), 1057 Characteristic. Use for detection, not naming.
+- Older RACL IRM listing BTL-30107-1 (Dec 2015, FW 3.0.2, rev 12, B-AAC, DS-COV-B): CPO-RL1..RL8, CPO-RL7U, CPO-RS1..RS6, AL-RL2, AL-RS4, CLMERL2/6/8, CLMERS4/5, PCD7.LRL2, PCD7.LRS4/5, TR-RS4, TR-RS5 [VERIFIED 51]. IRM N4 models end in N (CPO-RL4N, CLMERL4N, WEB-RL6N); the older ones do not.
 - Object instances: no published table fixes IRM instance numbers; names are set by the application in the tool [VERIFIED 30].
-- IRM N4 PICS other limits [VERIFIED 30]: Object_Name max 40 chars, Description 132, DCC password 20. Object_Name writable only on the Device object. Device writable: Object_Name, Location, Description, Local_Time/Date, UTC_Offset, Max_Master, Max_Info_Frames. AV/BV/MSV/MSO writable: Present_Value and Out_Of_Service only (no Relinquish_Default on AV).
+- IRM N4 PICS other limits [VERIFIED 30]: Object_Name max 40 chars, Description 132, DCC password 20. Object_Name writable only on the Device object. Device writable: Object_Name, Location, Description, Local_Time/Date, UTC_Offset, Max_Master, Max_Info_Frames. AV/BV/MSV/MSO writable: Present_Value and Out_Of_Service only (no Relinquish_Default on AV). AO/BO/MSO carry Priority_Array; AV/BV/MSV do not. Firmware_Revision 1.0.0.1; Application_Software_Version is the name "IRM Application".
+- IRM N4 has no WritePropertyMultiple: BTL-30468 lists DS-WP-B but not DS-WPM-B; the 2023 Unitary and VAV listings do list it [VERIFIED 3][33][34]. Write one property at a time to IRM N4.
 - Unitary BTL objects: Accumulator, AI, AO, AV, BI, BO, BV, Calendar, Device, File, MSO, MSV, Notification Class, Schedule; MS/TP 9600-76800, BACnet/IP and Foreign Device, UTF-8 [VERIFIED 33].
 
 ### PICS limits
 | Product | Max_APDU | Segmentation | COV | Tag |
 |---|---|---|---|---|
-| Classic Spyder | 206 | None | None | [VERIFIED 7][8] |
-| IRM N4 (PICS 2019, FW 1.0.0.1, rev 14) | Required, no value printed | Window 4, requests and responses | DS-COV-A, DS-COV-B | [VERIFIED 30]; ticks lost in extraction, so "supported" is [LIKELY] |
+| Classic Spyder, firmware 1.00 era (rev 4) | 206 | None | None | [VERIFIED 7][8][14][51] |
+| Spyder 2018 listings (PVB0000AS/PVB4022AS, rev 15) | Not in listing | Not in listing | DS-COV-B | [VERIFIED 46][47] |
+| IRM N4 (PICS 2019, FW 1.0.0.1, rev 14) | Required, no value printed | Window 4, requests and responses | DS-COV-A, DS-COV-B | [VERIFIED 30][3] (BTL-30468 lists both; no COVP/COVU) |
 | Unitary FW 2.0.3.83 | Not in listing | Not in listing | DS-COV-A/B; max 150 COV client subscriptions per controller | [VERIFIED 33][28] |
 | VAV FW 2.0.3.83 | Not in listing | Not in listing | DS-COV-A/B | [VERIFIED 34] |
 | CPO-R classic IRM (PICS 2022, FW RX_v3.2.7.b1, rev 12) | Not printed | Not supported | DS-COV-B | [VERIFIED 31] (2017 v6.0 lost its checkboxes [35]) |
@@ -79,9 +86,9 @@ Not documented: whether the Optimizer Advanced Controller uses any IRM parts. It
 | Item | Unitary UN-RS/RL [5] | VAV VAA-VA [6] | Spyder Model 5 [9] |
 |---|---|---|---|
 | Backbone | BACnet IP, MS/TP or T1L | IP or MS/TP | MS/TP |
-| MAC | 1-126 (one place says 1-127), 7-pos DIP; avoid 1-3 | DIP | IDs from Id Range Min/Max in IrmConfig |
+| MAC | 1-126 (one place says 1-127), 7-pos DIP; avoid 1-3 | DIP | Factory MAC 0xFF; IDs from Id Range Min/Max in IrmConfig (Min MAC 1, Max MAC 32) [52] |
 | Auto MAC | All DIP ON or all OFF | All DIP ON or all OFF | - |
-| Max Master | 127 default | 126 | - |
+| Max Master | 127 default | 126 | 32 on new factory controllers, extendable to 127 [52] |
 | Baud | 9.6-76.8k, default 38400, auto-baud up to 4 min at power-up | default 38400 | 9600-76800, default 38400 |
 | Other | IP: DHCP, falls back to 169.254.x.x | Modbus default 76800 8E1; factory reset puts Max Info Frames to 10 | Up to 64 devices per channel |
 All [VERIFIED].
@@ -179,31 +186,32 @@ All [VERIFIED].
 | Honeywell Connect Mobile (BLE) | VAV balancing on IRM VAV [VERIFIED 6] |
 - Not documented: a CSV/Excel point-list export in the Spyder Tool (use Niagara's generic table export - [UNVERIFIED] for Spyder); a standalone IRM program file format (programs live in the station `.bog` - [UNVERIFIED]); the Spyder library file extension.
 - Spyder Object Configuration view (Name, Type, Category, Object Instance, Update Rate, Send Heartbeat) is the closest thing to a point list [VERIFIED 19].
-- Tool builds are tied to WEBs N4 versions (e.g. Spyder Tool 7.2.10 and Stryker Tool 5.0.31 for N4 4.3, old numbering) [LIKELY 27; tag corrected from VERIFIED, distributor announcement]; Honeywell Workbench trails Vykon releases by 6-8 months [LIKELY 23].
+- Tool build numbers are issued per Niagara version: they begin with it (`4.10.0...`, `4.11.0...`, `IRM_Tools_V_4.13.2...`) [VERIFIED 28][43][44]. Older numbering, e.g. Spyder Tool 7.2.10 and Stryker Tool 5.0.31 for N4 4.3 [LIKELY 27, distributor announcement]. Honeywell Workbench trails Vykon releases by 6-8 months [LIKELY 23, one practitioner].
 
 ### Compatibility and versions
 | Release | Tool / firmware builds | Rule | Tag |
 |---|---|---|---|
 | WEBs-N4 4.8.0.110.5 (Jan 2020) | Spyder Model 5 Tool 1.1.0.9; honIrmConfig 1.1.0.9; honIrmAppl 1.0.1.6; honIrmControl 1.0.0.0 | First WEBs release supporting Spyder Model 5 | [VERIFIED 40] |
 | WEBs-N4 4.9.0.198 (Sept 2020) | Spyder Model 5 Tool 4.9.0.2.2.0.5 (all honIrm*) | CIPer Model 30/50 listed as NOT compatible; Spyder/Stryker tools stayed at 4.8 builds | [VERIFIED 41] |
-| Spyder Model 5 maintenance | FW V2.0.1.12, WEBStation-N4 tool V2.2.0.21 | "Compatible with WEBStation-N4.9 and 4.9u1" | [LIKELY 42] |
+| Spyder Model 5 maintenance | FW V2.0.1.12, WEBStation-N4 tool V2.2.0.21 | "Compatible with WEBStation-N4.9 and 4.9u1" | [VERIFIED 42, distributor tech tip] |
 | WEBs-N4 4.10.0.154 (2021) | Spyder Tool 4.10.0.8.3.40; Stryker Tool 4.10.0.6.0.40; Spyder Model 5 Tool 4.10.0.2.2.0.24 | | [VERIFIED 43] |
 | WEBs-N4 4.11.0.142 (2022) | Spyder Tool 4.11.0.9.4.50; Stryker 4.11.0.6.0.44; Spyder Model 5 Tool 4.11.0.2.2.2.38; airFlowBalancer 4.11.0.11 | | [VERIFIED 44] |
 | Unitary Q2-2024 SRB | Tools V2.11.0.7; FW V2.0.8.32 (`NC_Unitary_V2.0.8.32.ufw`); template IRMN_H_0003 1.0.0.11; bootloader 1.9.2.1; BLE FW 0.0.0.8; FB library IRMN_FB_Ver_2.0.0.0; BMS Startup/Point Check-out 1.1.0 | Package per Niagara: `IRM_Tools_V_4.13.2.2.11.0.7` for N4.13.2, `IRM_Tools_V_4.10.7.2.11.0.7` for N4.10.7; compatible with Optimizer Supervisor 4.10.7.42.1 and 4.13.2.18, Advanced Plant Controller 4.10.7.42.0.7 | [VERIFIED 28] |
 | Spyder Model 5 Engineering Tool guide | Spyder5_Tool_1.0.0.37; FW `IRMN4-IMG_V0.0.7.1.bin` | Needs "WEBStation N4.4.94.xx and higher" (as printed) | [VERIFIED 9] |
-- Newer IRM tools on a higher Niagara are backward compatible: a station can move to a newer Niagara (licence permitting) and keep its data [VERIFIED 28].
-- Rule of thumb: install the tool build whose prefix matches the Workbench version (`4.10.0.…`, `4.11.0.…`, `IRM_Tools_V_4.13.2.…`) [UNVERIFIED as a rule; pattern in 28, 40-44].
+- Newer IRM tools on a higher Niagara are backward compatible: the SRB says the latest tool release "will be backward-compatible with the older tools", and a station can move to a newer Niagara (licence permitting) and keep its data [VERIFIED 28].
+- Naming convention, not a "must match exactly" rule: the tool build prefix is the Niagara version it was built for (`4.10.0.…`, `4.11.0.…`, `IRM_Tools_V_4.13.2.…`); pick the package for your Workbench version [VERIFIED 28, 40-44].
 - Spyder Tool and Stryker Tool do not support the HTML5 HX web profile; use the WB web profile [VERIFIED 40][43][44].
 - Not documented: IRM Tools packages for Niagara 4.14/4.15, or for the VAV controller.
 
 ## Priorities and overrides
-- Classic Spyder: outputs have a 16-level Priority Override block; each logic command gets a "Logic Command Priority" 1-16. "Set Outputs to Auto" nulls priority 8. Quick upload also pulls Relinquish_Default for AO/BO [VERIFIED 19].
+- Classic Spyder: outputs have a 16-level Priority Override block; each logic command gets a programmer-chosen "Logic Command Priority" 1-16, and the guide says a binding's priority "should be different" from the one the logic drives. "Set Outputs to Auto" nulls priority 8. Quick upload also pulls Relinquish_Default for AO/BO [VERIFIED 19]. So the slot the program writes at differs per job: read the priority array before choosing one.
 - IRM: bulk balancing and manual overrides write priority 8 [VERIFIED 2].
 - IRM N4 AV/BV/MSV/MSO: only Present_Value and Out_Of_Service are writable over BACnet; Relinquish_Default on AV is not [VERIFIED 30].
+- **Which objects have a priority array:** Spyder (PICS v17) AO/BO only; IRM N4 AO/BO/MSO only. AV/BV (and IRM MSV) have no Priority_Array, so a write there is a plain write: it cannot be released, and the program or the next writer simply overwrites it [VERIFIED 7][30]. Not checked for the 2018 Spyder firmware or Unitary/VAV 2.0.x: read the object.
 - EMEA Spyder-to-IRM migration: physical output priority comes from "Bacnet Object Advanced Settings", else default priority 12 [VERIFIED 45]. Check migrated outputs before assuming where logic writes.
 - Stryker: setpoint arbitration SetpointOvrIn > SetpointIn > SetpointOffsetIn > wall module; SetpointOvrIn is reserved for a workstation or network tool [VERIFIED 15].
-- For niagara-mcp (writes at priority 8 by default): priority 8 is Honeywell's own manual/operator slot on both Spyder and IRM. A niagara-mcp write can be wiped by "Set Outputs to Auto" or overwritten by a balancing/manual override, and vice versa. Warn the tech, or use 9-10 for AI writes [UNVERIFIED].
-- Writable over BACnet on Spyder: AO/BO Present_Value and Relinquish_Default; AV/BV Present_Value [VERIFIED 7].
+- For niagara-mcp (writes at priority 8 by default): priority 8 is Honeywell's own manual/operator slot on both Spyder and IRM [VERIFIED 2][19]. A niagara-mcp write can be wiped by "Set Outputs to Auto" or overwritten by a balancing/manual override, and vice versa. Warn the tech. Using 9-10 instead is our recommendation, not a Honeywell rule; check the priority array first, because Spyder logic may already sit on any level.
+- Writable over BACnet on Spyder: AO/BO Present_Value and Relinquish_Default (Priority_Array read-only); AV/BV Present_Value, with no priority array or relinquish default [VERIFIED 7].
 
 ## Diagnostics
 
@@ -243,7 +251,7 @@ All [VERIFIED].
 - Honeywell API Market Place (Forge) is linked from the product site; nothing ties it to these controllers [LIKELY 21].
 
 ## Commissioning checklist
-1. Identify the family: model string PUB/PVB = classic Spyder, CVB...-VAV1 = Stryker, UN-/VAA-/RL/RS or instance 4194302 = IRM [VERIFIED 13][15][3][5].
+1. Identify the family: model string PUB/PVB (also CP-UB/VB, CLLY, CLB) = classic Spyder, CVB...-VAV1 = Stryker, UN-/UNI-/PC-RL/VAA-/WEB-VA/RL/RS or instance 4194302 = IRM [VERIFIED 13][15][3][5][33][34]. Spyder Model 5 and Model 7 are IRM-style, not classic Spyder [VERIFIED 9 for Model 5; LIKELY 29 for Model 7].
 2. Classic Spyder: confirm the JACE/Workbench is WEBs-branded with the Spyder feature licensed, or that the controller is `-ILC` [VERIFIED 13].
 3. Match tool build to WEBs N4 version before starting (Spyder/Stryker tools are version-tied) [LIKELY 27][VERIFIED 40][43][44]; for IRM Unitary use the `IRM_Tools_V_<Niagara version>...` package for your Niagara build [VERIFIED 28]. In the IRM tool, pick the exact controller model before a firmware download; the tool does not block the wrong firmware [VERIFIED 28].
 4. Wire MS/TP with 3322/3251 cable, shield grounded one end, 80-130 ohm terminators; make sure the JACE or router biases a Spyder segment. Keep Spyder segments under 30 devices [VERIFIED 13].
@@ -254,16 +262,18 @@ All [VERIFIED].
 9. Program: Spyder - compile, Full Download for logic changes; IRM - Teach to Controller; keep IRM memory under 70% [VERIFIED 19][9].
 10. IRM VAV: keep pickup tubing 3 ft (1 m) or less; power the box 1 hour before zero calibration [VERIFIED 6].
 11. Stryker: configure with the VAV Configuration Wizard or a TR75 (wall-module password default 0000) [VERIFIED 15].
-12. Poll classic Spyders, do not rely on COV; keep ReadPropertyMultiple requests small (APDU 206, no segmentation) [VERIFIED 7].
-13. Before leaving, release any priority-8 overrides you set [UNVERIFIED] and check Relinquish_Default on outputs (quick upload pulls it on Spyder AO/BO) [VERIFIED 19]; keep a program copy, since classic Spyder programs are hard to get back out [LIKELY 25].
+12. Poll classic Spyders on 1.00-era firmware (no COV); on newer firmware (protocol rev 15) test a real COV subscription before relying on it [VERIFIED 7][46][47]. Keep ReadPropertyMultiple requests small (APDU 206, no segmentation on firmware 1.00) [VERIFIED 7].
+13. Before leaving, release the priority-8 overrides you set on outputs (AO/BO, and MSO on IRM): only those have a priority array [VERIFIED 7][30]. A value you wrote to an AV/BV/MSV has no slot to release: write the wanted value back or let the program overwrite it. Check Relinquish_Default on outputs (quick upload pulls it on Spyder AO/BO) [VERIFIED 19]. Keep the app in the Spyder Library: Learn Logic does pull a program back, but the layout is lost unless the app is in the library [VERIFIED 19; LIKELY 25].
 
 ## Known problems
-- Point timeouts and high JACE CPU after adding Honeywell controllers (JACE 8000 with 78 controllers) -> poster suspected the new Honeywell controllers [LIKELY 24] -> cut poll load and keep Spyder RPMs small (no COV, APDU 206) [VERIFIED 7]; the fix itself is [UNVERIFIED].
-- RPM errors or empty reads on Spyder -> no segmentation, Max APDU 206 -> split requests [VERIFIED 7].
-- Values not updating via COV on Spyder -> no COV support -> poll [VERIFIED 7].
+- Point timeouts and high JACE CPU after adding Honeywell controllers (JACE 8000 with 78 controllers) -> poster suspected the new Honeywell controllers [LIKELY 24] -> cut poll load and keep Spyder RPMs small (APDU 206; no COV on 1.00-era firmware) [VERIFIED 7]; the fix itself is [UNVERIFIED].
+- RPM errors or empty reads on Spyder -> no segmentation, Max APDU 206 (firmware 1.00 PICS) -> split requests [VERIFIED 7].
+- Values not updating via COV on Spyder -> no COV on 1.00-era firmware (rev 4); the 2018 listings (rev 15) list DS-COV-B -> check the protocol revision, test a subscription, poll if in doubt [VERIFIED 7][46][47].
+- Override on an AV/BV/MSV will not release -> those objects have no priority array on Spyder and IRM N4 -> write the wanted value back; only AO/BO (and IRM MSO) can be released [VERIFIED 7][30].
+- WritePropertyMultiple rejected by an IRM N4 controller -> service not supported (no DS-WPM-B) -> write one property at a time [VERIFIED 3].
 - Cannot rename Spyder objects over BACnet -> Object_Name read-only except on Device -> rename in Spyder Tool, then "Fetch Object Names" [VERIFIED 7][19].
-- Spyder program upload comes back with blocks stacked -> app not in library, full Learn Logic loses layout -> keep apps in the Spyder Library; classic programs are hard to extract, so back up [LIKELY 25][VERIFIED 19].
-- Old Spyder BACnet firmware restarts cycled outputs, floating actuators resynced -> firmware bug; one tech blames supply sag below ~19 V -> update firmware, check 24 VAC supply [LIKELY 26].
+- Spyder program upload comes back with blocks stacked -> app not in library, full Learn Logic loses layout -> keep apps in the Spyder Library. Learn Logic works (one practitioner: "you can pull a program"); the cost is the lost layout [VERIFIED 19; LIKELY 25].
+- Old Spyder BACnet firmware restarts cycled outputs, floating actuators resynced -> firmware bug acknowledged by Honeywell (2013 update, shipped in re-flash tool v2.5: controllers "may restart") [VERIFIED 26, trade-site repost] -> update firmware. One anonymous commenter blames supply sag below ~19 V [UNVERIFIED, single source]; checking the 24 VAC supply costs nothing.
 - Spyder will not run Honeywell logic on a non-Honeywell JACE -> not licensed -> use `-ILC` models or WEBs JACE [VERIFIED 13].
 - Stryker on MAC 0 -> factory default left in place -> set a MAC outside 0-3 [VERIFIED 15].
 - IRM device shows yellow LED -> no valid MAC -> set DIP or use Auto MAC [VERIFIED 5].
@@ -271,9 +281,9 @@ All [VERIFIED].
 - IRM wire-sheet values stale after a power failure -> normal refresh lag of 3-5 min -> wait before troubleshooting [VERIFIED 9].
 - IRM settings missing after Teach -> pinned or hidden slots are not saved to the controller [VERIFIED 9].
 - Sylk changes on Optimizer not taking effect live -> Sylk config needs a full download [LIKELY 22].
-- Optimizer short of I/O -> no expansion modules; people use iSMA Modbus IO or CIPer50 (possible Honeywell licensing restriction) [LIKELY 22].
+- Optimizer short of I/O -> no expansion modules; people use iSMA Modbus IO or CIPer50 [LIKELY 22, two commenters]. That Honeywell may licence-block third-party I/O is one commenter's claim [UNVERIFIED].
 - Conflicting specs: Spyder 115.2k (datasheet vs PICS), IRM MAC 1-126 vs 1-127, IRM blocks per folder 100 vs 150 -> doc conflicts -> use the conservative value [VERIFIED 7][13][5][9].
-- MERLIN NX, CPO large room controller, Optimizer Advanced Controller are marked discontinued on Honeywell sites [VERIFIED 4][12][16].
+- MERLIN NX, CPO large room controller, Optimizer Advanced Controller, classic Spyder BACnet VAV (PVB) and Spyder Model 5 are marked discontinued on Honeywell sites [VERIFIED 4][12][16][49]. Plan replacements; Spyder Model 7 is the current Spyder.
 - IRM tool lets you download the wrong firmware -> open issue BTOOLS-19529, tool does not block unsupported firmware -> select the correct model first [VERIFIED 28].
 - Unitary unreachable after firmware v2.0.7.57 -> v2.0.7.58 -> GBCG-51712 -> power-cycle the controller [VERIFIED 28].
 - Unitary sync status changes after upgrading to v2.0.7.56 -> BTOOLS-19950 (open) -> no fix published [VERIFIED 28].
@@ -330,3 +340,10 @@ All [VERIFIED].
 43. Honeywell WEBs-N4 4.10.0.154 SRB (Rev 07-2021): https://prod-edam.honeywell.com/content/dam/honeywell-edam/hbt/en-us/documents/notices-and-notifications/product-bulletins/hbt-bms-Honeywell-WEBs-N4-Software-Release-Bulletin-N4-10-0-154.pdf
 44. Honeywell WEBs-N4 4.11.0.142 SRB (Rev 05-2022): https://prod-edam.honeywell.com/content/dam/honeywell-edam/hbt/en-us/documents/notices-and-notifications/product-bulletins/hbt-bms-WEBs-N4-11-SoftwareReleaseBulletin.pdf
 45. Honeywell GmbH IRM Migration Tool Migration Guide EN2Z-1061GE51 R0221 / 31-00333-02: https://prod-edam.honeywell.com/content/dam/honeywell-edam/hbt/en-us/documents/manuals-and-guides/user-manuals/bms-from-hco-030923/hbt-bms-en2z1061-ge51r0221.pdf
+46. BTL Listing 31243 Honeywell Spyder (tested 15 Aug 2018): https://www.bacnetinternational.net/btl/listings/honeywell international/BTL_Listing_31243_Honeywell_Spyder.pdf
+47. BTL Listing 30327 Honeywell Spyder (tested 15 Aug 2018): https://www.bacnetinternational.net/btl/listings/honeywell international/BTL_Listing_30327_Honeywell_Spyder.pdf
+48. Honeywell EBI R430 PICS: https://www.bacnetinternational.net/catalog/manu/honeywell international/EBI_PICS.pdf
+49. Honeywell US product pages for Spyder BACnet VAV, Spyder Model 5 and Spyder Model 7 VAV (read in round 4; URLs not recorded): https://buildings.honeywell.com/us/en
+50. Honeywell TC500A BACnet Integration Guide 31-00478-06 (first part read only): https://prod-edam.honeywell.com/content/dam/honeywell-edam/hbt/en-us/documents/manuals-and-guides/user-manuals/hon-ba-bms-TC500A-BACnet-Integration-Guide-31-00478-06.pdf
+51. BTL Listing 24379 Spyder Micro (Dec 2011) and BTL Listing 30107-1 ComfortPoint Open IRM (Dec 2015), BACnet International listings (read in round 4; URLs not recorded): https://www.bacnetinternational.net/btl/
+52. Spyder Model 5 Engineering Tool guide, Cochrane Supply copy: https://www.cochranesupply.com/media/assets/product/documents/Honeywell/SPyder5%20Engineering%20Tool.pdf

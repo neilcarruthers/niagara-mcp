@@ -594,10 +594,10 @@ class BacnetClient:
             if (known and key in known) or max_details <= 0:  # described earlier, or the budget is spent
                 out.append(entry)
                 continue
-            max_details -= 1
+            max_details -= 1  # up to five reads, 2 s each
             oid = self._oid("device", inst)
             for prop, name in (("object-name", "name"), ("vendor-name", "vendor"), ("model-name", "model"),
-                               ("application-software-version", "software")):
+                               ("application-software-version", "software"), ("firmware-revision", "firmware")):
                 try:
                     async with held:
                         value = await asyncio.wait_for(self._app.read_property(src, oid, prop), 2)
@@ -605,6 +605,7 @@ class BacnetClient:
                 except BaseException as exc:
                     if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                         raise
+            entry.setdefault("firmware", "")
             entry.setdefault("name", "")  # described (even if it would not say its name): not retried every scan
             out.append(entry)
         return sorted(out, key=lambda e: (e["address"], e["device_instance"]))

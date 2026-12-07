@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 OBJ_SHORT = {
     "analog-input": "AI", "analog-output": "AO", "analog-value": "AV",
@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS command_state (
 -- devices that answered Who-Is (network_scan)
 CREATE TABLE IF NOT EXISTS network_devices (
     address TEXT NOT NULL, device_instance INTEGER NOT NULL,
-    vendor_id INTEGER, name TEXT, vendor TEXT, model TEXT, software TEXT,
+    vendor_id INTEGER, name TEXT, vendor TEXT, model TEXT, software TEXT, firmware TEXT,
     first_seen REAL, last_seen REAL, seen INTEGER NOT NULL DEFAULT 0, missed INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (address, device_instance)
 );
@@ -270,6 +270,7 @@ MIGRATIONS = [
     ("commands", "payload", "TEXT"),
     ("schedules", "exception_list", "TEXT"),        # JSON: exception-schedule entries (see schedules.py)
     ("alarms", "flaps", "INTEGER NOT NULL DEFAULT 0"),  # times it cleared and came back straight away
+    ("network_devices", "firmware", "TEXT"),        # firmware-revision (vendor version rules key on it)
 ]
 
 

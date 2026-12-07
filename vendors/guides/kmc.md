@@ -3,18 +3,21 @@ All of those are field controllers. KMC's Niagara piece is KMC Converge: Niagara
 KMC Commander is a separate IoT gateway plus cloud (app.kmccommander.com), not Niagara [VERIFIED 7].
 Tools: KMC Connect (Windows), KMC Connect Lite (phone, NFC), BACstage (legacy), TotalControl / Design Studio (legacy front end).
 Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP, "A" = Gen6 (e.g. BAC-9301ACE) [VERIFIED 3,16]. The router is BAC-5051E (or BAC-5051AE) [VERIFIED 24].
+Not covered by this bolt-on (round 4): BAC-120063CW-ZEC zone equipment controller (its number matches the FlexStat pattern; datasheet not read), TrueFit / AFMS point lists, KMD / KMDigital behind a KMD-5551E, the BAC-A1616BC building controller beyond its MAC rule, and the Commander cloud API (endpoints unverified: do not integrate). No KMC discontinuation notice was found for the BAC-5051E, BAC-12/13/14xxxx FlexStat or SimplyVAV; the 2025 SimplyVAV datasheet shows BAC-8000 is still current [VERIFIED 46].
 
 ## Identify it on the network
 
 - BACnet vendor ID **28 = "KMC Controls, Inc."** [VERIFIED 1]
 - No proprietary object types or properties are listed in the Conquest or FlexStat PICS [VERIFIED 2,4], but KMC does use proprietary properties (KMC Connect can trend "proprietary property IDs"; Converge uses them) [VERIFIED 6,23]. Not documented: the property numbers.
 - Max APDU is not stated in the readable PICS or in any KMC BTL listing read; read Max_APDU_Length_Accepted from the Device object [VERIFIED 2,4,26,27,38,39]. MS/TP devices are capped at 480 octets by the BACnet standard [UNVERIFIED: general BACnet rule, not from KMC documents].
+- Firmware is in **Firmware_Revision**, with an R prefix: R1.1.0.0 on the Conquest Gen5 PICS, R2.1.0.0 on the FlexStat PICS, R1.0.0.0 on the Conquest II (Gen6) BTL listing. Application_Software_Version is "0.1" on Conquest and "N/A" on FlexStat [VERIFIED 2,4,38]. Gen6 numbering restarts below Gen5, and old FlexStat programs quote other prefixes (E1.3.0.2), so compare numbers within one family only.
 
 | Family | Models | Profile / revision | Data links | Tag |
 |---|---|---|---|---|
 | Conquest Gen5 | BAC-5900 (general), BAC-9000 (VAV), BAC-9300 (unitary); BTL-30013 lists BAC-5901C/CE, 9001/CE, 9021, 9301/C/CE, 9311/C/CE | B-AAC, rev 12 (135-2010), firmware R1.1.0.0 (tested Feb 2017) | IP + foreign device on CE only; MS/TP master 9600-115200 on C / no-suffix | [VERIFIED 2,3] |
 | Conquest "A" / Gen6 (Conquest II) | BAC-9301ACE, BAC-9311ACE (5900A/9000A/9300A also in Connect Lite); 21 models in BTL-31362 (see below) | Datasheet says B-AAC, 135-2010 [16]; BTL-31362 lists **B-BC**, rev 16, firmware R1.0.0.0 [38] | Two 10/100 Ethernet ports on "E", BACnet/IP, foreign device; MS/TP 9600-115200; **no BACnet/SC** | [VERIFIED 14,16,38] |
 | FlexStat | BAC-12xxxx, -13xxxx, -14xxxx | B-AAC, firmware R2.1.0.0, rev 4 (PICS 2012) | IP (Annex J) + foreign device, 8802-3 Ethernet, MS/TP master/slave 9600-76800, PTP | [VERIFIED 4] |
+| Conquest FlexStat | BAC-19xxxx (e.g. BAC-190236CW) | Not read (no PICS or BTL listing found); own Application Guide AG200824C | "E" models default to BACnet over Ethernet, Device ID 1 | [VERIFIED 37 for the default; rest not documented] |
 | SimplyVAV | BAC-8001 (no fan/reheat), BAC-8005 (fan + reheat, 90 s actuator), BAC-8205 (true damper position, 60 s), BAC-8007 (dual duct) | B-ASC, firmware R1.0.0.5, app APP1.0.7.0, rev 7 (PICS Rev A 2014; BTL-24127) | MS/TP master 9600/19200/38400/76800 | [VERIFIED 17,26] |
 | Legacy BACnet | BAC-58xx, 70xx, 73xx, 74xx, BAC-A1616, BAC-10000 FlexStat | Not documented | MS/TP | [VERIFIED 21,22] |
 | Router | BAC-5051E / BAC-5051AE | Default instance **5051**; BAC-5051AE is B-RTR, BTL-31358, rev 16 | IP, Ethernet, one MS/TP trunk (9600-115200) | [VERIFIED 24,39] |
@@ -31,10 +34,10 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 | BAC-5051AE | BTL-31358 (May 2025) | Not stated | None | RC-B, BBMD config-B, FDR-A | [VERIFIED 39] |
 | FlexStat BAC-1xxxxx | PICS (2012), BTL-23910 sw 2.1.0.0, rev 4 (Aug 2012) | Window 10 (PICS) | DS-COV-B only | MS/TP 9600-76800, IP/FD, Ethernet | [VERIFIED 4,27] |
 
-- Conquest II models in BTL-31362: BAC-5901AC/ACE(-AFMS), BAC-5971AC/ACE(-AFMS), BAC-9001A/ACE, BAC-9021A, BAC-9301A/AC/ACE, BAC-9311A/AC/ACE(-AFMS/-AMD) [VERIFIED 38]. What "-AFMS" means is not documented (airflow measuring station is a guess) [UNVERIFIED].
+- Conquest II models in BTL-31362: BAC-5901AC/ACE(-AFMS), BAC-5971AC/ACE(-AFMS), BAC-9001A/ACE, BAC-9021A, BAC-9301A/AC/ACE, BAC-9311A/AC/ACE(-AFMS/-AMD) [VERIFIED 38]. AFMS = KMC Airflow Measurement System: the -AFMS controllers carry the airflow measurement programming [VERIFIED 43]. "-AMD" is not documented.
 - **Do not subscribe COV on SimplyVAV; poll it** [VERIFIED 26].
 - Objects, Conquest: Accumulator, AI, AO, AV, BI, BO, BV, Calendar, Device, Event Enrollment, File, Loop, MSV, Notification Class, Program, Schedule, Trend Log, Trend Log Multiple; most creatable/deletable except Device [VERIFIED 2]. FlexStat: similar list, none creatable or deletable [VERIFIED 4].
-- BAC-93x1ACE limits: 120 AV, 80 BV, 40 MSV, 10 Programs, 10 PID loops, 2 Schedules, 1 Calendar, 20 Trend Logs, 4 TLM, 5 Notification Classes, 40 Event Enrollments [VERIFIED 16]. BAC-90x1 is similar [VERIFIED 15].
+- BAC-93x1ACE and BAC-93x1A limits (both datasheets agree): 120 AV, 80 BV, 40 MSV, **10 Programs**, 10 PID loops, 2 Schedules, 1 Calendar, 20 Trend Logs, 4 TLM, 5 Notification Classes, 40 Event Enrollments [VERIFIED 16,44]. BAC-90x1 is similar [VERIFIED 15].
 
 ### Default device instance
 - Conquest via Connect Lite: Device ID 1-4194302, name/description/location up to 16 characters each [VERIFIED 14]. "Increment IDs" bumps Device ID together with MAC or IP, so many sites end up with instance tracking MAC, but there is no fixed formula [VERIFIED 14].
@@ -46,7 +49,9 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 
 ## Addressing and MS/TP
 
-- Max 128 devices per trunk; set Max Master to 127 or at least the highest MAC [VERIFIED 24].
+- Trunk size, two KMC figures: the BAC-5051E router guide allows "no more than 128" devices on its MS/TP trunk [VERIFIED 24]; KMC's planning note AN0404A says a single MS/TP network "tops out at about 60" and each segment holds no more than 32 devices [VERIFIED 45]. Design to the AN0404A numbers (32 per segment, about 60 per network); treat 128 as the router's hard ceiling.
+- MAC plan, two KMC conventions: AN0404A puts the router at MAC 0, service tools at 1-4 and controllers from 5 [VERIFIED 45]; the legacy auto-MAC guide reserves 0-2 and starts its anchor at 3 [VERIFIED 21]. niagara-mcp warns on controllers at 0-2 only. The router guide says the router MAC is "typically 0" and names no reserved range [VERIFIED 24].
+- Set Max Master to 127 or at least the highest MAC [VERIFIED 24].
 - Run length 4,000 ft (1,200 m) of 18 AWG shielded twisted pair [VERIFIED 15].
 - EOL switch ships OFF; turn ON only at the two physical ends [VERIFIED 13].
 - BACstage-era Device fields: MAC 1-127, default baud 38400, auto baud, Max Master, APDU Timeout default 3000 ms; Max Info Frames fixed at 1 and APDU Retries at 0 [VERIFIED 20].
@@ -74,7 +79,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 
 ## Programming workflow
 
-- Language is Control Basic, stored in Program objects (BACstage calls them "Basic Programs") [VERIFIED 20]. Up to 10 programs per Conquest unitary controller [VERIFIED 16].
+- Language is Control Basic, stored in Program objects (BACstage calls them "Basic Programs") [VERIFIED 20]. Up to 10 programs per Conquest unitary controller (BAC-93x1ACE and BAC-93x1A datasheets) [VERIFIED 16,44].
 - Tools: KMC Connect (Control Basic editor, app wizards, VAV balancing) [VERIFIED 5]; KMC Converge in Workbench (wizards, NetSensor/table config, offline programming, full Control Basic editor with block programming, app library deployment) [VERIFIED 22,23].
 - Moving old code: TotalControl Design Studio and KMC Connect will not import BACstage .bas or .ng files directly, but you can paste the program into the editor [VERIFIED 5]. Delete line numbers when moving a .BAS to a Next Generation controller [VERIFIED 5].
 - `NETSENSORSTATUS` is a Control Basic keyword (with TIME, DOW, TIMEON, TBL); return values not documented [VERIFIED 20].
@@ -175,7 +180,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 - BAC-9311 in VAV mode [VERIFIED 34]: AI1 Space Sensor, AI2 Space Setpoint Offset, AI3 Discharge Air Temperature, AI4-AI7 Analog Input #4-#7, AI8 Primary Damper Position, AI9 Primary Duct Pressure, AO7 Analog Heat, AO8 Fan Speed, BO1 Fan, BO2-BO4 Heating Stage 1-3, BO5 Primary Damper CW, BO6 Primary Damper CCW.
 
 #### FlexStat BAC-12/13/14xxxx: instance meanings (firmware-dependent)
-- **Caution: instance meanings have shifted across firmware.** In the 2010 factory programs AV40 was not space temperature; in the current Operation Guide it is. Read Object_Name from the device; do not hard-code these tables [VERIFIED 18; LIKELY 36].
+- **Caution: instance meanings have shifted across firmware.** In the 2010 factory programs AV40 was not space temperature; in the current Operation Guide it is. Read Object_Name from the device; do not hard-code these tables [VERIFIED 18,36].
 - Current Operation Guide 91301902U, instance-to-function as printed [VERIFIED 18]:
 
 | Object | Function | Object | Function |
@@ -191,7 +196,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 | AV17 | Comp OAT Low (compressor lockout) | BO6 | Economizer on/off relay (BAC-1xxx63 RTU) |
 | AV22 / AV23 | Humidity / OAT (display mappings of AI5 / AI4) | AO9 | Modulating economizer output |
 
-- 2010 factory-program aliases, firmware R1.3.0.4 [LIKELY 36]. These are Control Basic aliases, **not** Object_Name strings, and old firmware:
+- 2010 factory-program aliases, firmware R1.3.0.4 in a BAC-1xx63C [VERIFIED 36 as Control Basic aliases]. They are **not** Object_Name strings (the reference says it does not give Object_Name) and the firmware is old:
   - AI1 `SPACE_TEMP`. AV1 `MIN_DEADBAND`, AV2 `ACT_CLG_STPT`, AV3 `ACT_HTG_STPT`, AV4 `UNOCC_CLG_STPT`, AV5 `UNOCC_HTG_STPT`, AV6 `DEADBAND`, AV7 `MIN_CLG_STPT`, AV8 `MAX_HTG_STPT`, AV11 `ECON_ENABLE_TEMP`, AV12 `STAGE_DELAY`, AV13 `FAN_SHUTOFF_DELAY`, AV14 `AUX_HEAT_DELAY`, AV15 `DEHUM_STPT`, AV16 `OVRD_TIMER`, AV17 `COMP_OAT_LL`, AV20 `OCC_CLG_STPT`, AV21 `OCC_HTG_STPT`, AV22 `SPACE_HUM`, AV23 `OAT`, AV26 `CURRENT_MODE_STPT`, AV27 `UI_STPT`, AV29 `CLG_VALVE_NEED`, AV30 `HTG_VALVE_NEED`, AV33 `MIN_STPT_DIFF`.
   - MSV1 `APP_MAIN_TYPE`, MSV2 `APP_SUB_TYPE`, MSV3 `FAN_CONTROL_OPTION`, MSV4 `OAD_OPTION`, MSV5 `FAN_STATUS_OPTION`, MSV6 `AUX_HEAT_OPTION`, MSV7 `SYSTEM_MODE`, MSV8 `FAN_SPEED_OUTPUT`.
   - BV1 `OCC_MODE`, BV2 `STPT_OVRD`, BV3 `ECON_MODE`, BV4 `LOW_ALARM`, BV5 `FAN_ALARM`, BV7 `HTG_CLG_MODE`, BV8 `COMP_LOCKOUT`, BV14 F/C selection, BV19 `VALVE_TYPE`, BV20 `DEHUM_ENABLE`. LOOP1 `CLG_LOOP`, LOOP2 `HTG_LOOP`, LOOP3 OAD/MAT loop, LOOP4 `DEHUM_HTG_LOOP`.
@@ -200,7 +205,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
   - FCU 4-pipe: AO7 `CLG_VLV`, AO8 `HTG_VLV` (modulating), BO4/BO5 two-position cool/heat valves, BO1-BO3 fan speeds. FCU 2-pipe: AI3 `WATER_TEMP`, AO7 modulating valve, BO4 two-position valve.
 
 #### Conquest FlexStat BAC-19xxxx: DCV objects only [VERIFIED 37]
-- AV1 is space temp on BAC-19xxxx. Other objects not documented here.
+- AV1 is space temp on BAC-19xxxx. Other objects not documented here. BAC-19xxxx is a Conquest-based firmware line with its own guide: the BAC-12/13/14xxxx tables above and the R2.1.0.18 low-limit rule do not apply to it. BACnet profile, segmentation and COV were not read from a PICS: check the device.
 - Defaults in brackets: AV57 CO2 Level `ROOM_CO2` (0 ppm), AV58 CO2 Basic Deadband (200), AV59 CO2 Basic Setpoint (1200), AV60 Standard DCV Baseline, outside CO2 (380), AV61 Standard DCV Start Point (580), AV62 Standard DCV Max CO2 (980), MSV12 DCV Mode None / Basic / Standard (None).
 
 ## Tools and files
@@ -226,7 +231,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 |---|---|---|
 | Converge GFX vs Niagara 4.15 | CONVERGE-GFX, -GFX-3P, -GFX-SUP, -GFX-SUP-3P unsupported after 1 Sept 2025 and "will stop functioning" from Niagara 4.15. **Known-bad upgrade: do not move a station using Converge GFX to N4.15+.** Converge (non-GFX) minimum Niagara version: not documented | [VERIFIED 41] |
 | Gen5/Gen6 Conquest | Use KMC Connect **R1.0.16.20** (21 Nov 2024) or later: full Gen5/Gen6 interchangeability and Gen6 knowledgebase | [VERIFIED 6] |
-| Niagara compatibility mode | Only in Conquest firmware **R1.2.0.9+**, and needs Connect 1.0.10.4+ (May 2018) | [VERIFIED 6] |
+| Niagara compatibility mode | Connect 1.0.10.4 (May 2018) "Supports Niagara compatibility mode in Conquest controllers with firmware R1.2.0.9 and later". That is Connect support for the mode, not proof older firmware lacks it; what the mode does is not documented. Applies to Gen5 numbering only (Gen6 is listed at R1.0.0.0) | [VERIFIED 6,38] |
 | Conquest firmware commit | The update does not apply until the device restarts. Connect 1.0.10.4+ has "Auto Commit and Restart"; the Output window logs old and new firmware versions | [VERIFIED 6] |
 | Firmware Update Manager | Before Connect **R1.0.13.8** (Mar 2020) it did not cancel correctly on error. R1.0.16.22 (June 2025) adds more unspecified firmware-upgrade fixes | [VERIFIED 6] |
 | FlexStat BAC-19xxxx | First config page in Connect R1.0.15.5 (Jan 2022); Application Library support in R1.0.16.15 (Apr 2024) | [VERIFIED 6] |
@@ -235,7 +240,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 | HTO-1105 flash pod | Does **not** support firmware upgrades to FlexStat or SimplyVAV | [VERIFIED 40] |
 | FlexStat firmware (Firmware Upgrade Tool Rev H) | Use an isolated USB hub or a laptop on battery (ground loop); remove the WD jumper; custom Control Basic may be halted afterwards depending on autorun | [VERIFIED 40] |
 | Conquest / STE-9000 firmware (Rev H tool) | Disconnect network connections; remove the cover on BAC-5900/9300; STE-9000 must sit on the ROOM SENSOR jack of a powered Conquest; **do not click Cancel** after Replace Firmware or firmware may corrupt | [VERIFIED 40] |
-| FlexStat low-limit alarm | Firmware R2.1.0.18 moved the low-limit alarm source from AI3 (MAT) to the DAT sensor; FDD rules must check firmware | [VERIFIED 18] |
+| FlexStat low-limit alarm | Firmware R2.1.0.18 moved the low-limit alarm source from AI3 (MAT) to the DAT sensor; FDD rules must check firmware. BAC-12/13/14xxxx only, not BAC-19xxxx. Shown on screen as "FW: FLEXSTAT R2.1.0.18" (Main Menu > About) | [VERIFIED 18] |
 
 ## Priorities and overrides
 
@@ -250,9 +255,10 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 
 - Manual Write Timeout defaults to "None"; Commander reads priority arrays every 60 min [VERIFIED 7]. KMC recommends raising schedule and holiday priorities for controlled devices [VERIFIED 7].
 - BACstage and KMC Connect ask for a write priority when you change Present Value by hand [VERIFIED 20].
-- Not documented: the priority Control Basic writes at.
-- Conquest PICS lists Priority_Array / Relinquish_Default on AV, BV and MSV, but not on AO/BO. Read the property live before assuming it is missing [UNVERIFIED that AO/BO lack it, 2].
-- What this means for niagara-mcp (default priority 8): on a Commander site, a niagara-mcp write at 8 shares the slot with Commander manual writes and override schedules, and whichever writes last wins. Check the priority array first and say who else is at 8. Commander schedules at 15/16 sit under an 8 override, so a forgotten 8 holds the point against the schedule.
+- Not documented: the priority Control Basic writes at by default. The `RLQ` keyword takes `object@priority` for releasing a level [VERIFIED 20].
+- **Priority 8 is busy on KMC even without Commander:** the BACstage reference says a Loop object's "default priority level is 8" and that "Priority 8 is reserved for manual operator commands" (sites may differ) [VERIFIED 20].
+- Priority arrays: the Conquest and FlexStat PICS tables list optional properties only. Priority_Array / Relinquish_Default appear there for AV, BV and MSV (where they are optional); AO/BO are simply absent from the optional lists, which says nothing about outputs lacking them. Commandable outputs are expected to carry both; read the property live [VERIFIED 2,4 for the tables; expectation for AO/BO LIKELY].
+- What this means for niagara-mcp (default priority 8): on a Commander site, a niagara-mcp write at 8 shares the slot with Commander manual writes and override schedules, and whichever writes last wins. A Loop object at its default also writes its output at 8, so an 8 override on a loop-driven output fights the loop. Check the priority array first and say who else is at 8. Commander schedules at 15/16 sit under an 8 override, so a forgotten 8 holds the point against the schedule.
 
 ## Diagnostics
 
@@ -269,7 +275,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 - Token Use: thresholds at 100 ms and at the APDU Timeout.
 - MS/TP Metrics: TX/RX frames, data frames, TX errors, CRC errors, unexpected frames, duplicate MACs, token retries/timeouts, received tokens, poll-for-master, frame aborts, discards, reparses.
 - MS/TP Capture: saves a .pcap for Wireshark, up to 1 MB.
-- These are web pages only, not BACnet objects; niagara-mcp cannot read them over BACnet [UNVERIFIED whether an API exists, 24].
+- These are web pages only, not BACnet objects; niagara-mcp cannot read them over BACnet [VERIFIED 24 that the guide shows them only as web pages; whether any API exists UNVERIFIED].
 
 ### KMC Commander [VERIFIED 7]
 - Alarm types: Point Value, Gateway Status, Network Status, Device Status, Point Status.
@@ -293,13 +299,13 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 - Hardware: Dell Edge Gateway 3002, Advantech UNO-420 (cellular Dell ships with SIM); VM CMDR-VM as .vmx/.vmdk/.vhd/.vhdx/.img [VERIFIED 7,11].
 - Protocols: BACnet IP and Ethernet, MS/TP via BAC-5051AE, KMDigital via KMD-5551E, Modbus TCP from an imported register-map CSV (one Modbus TCP device per network), SNMP with MIB (161/162), Node-RED add-on or snap over SSH [VERIFIED 7,10].
 - REST: KMC calls it a "RESTful web service"; api.kmccommander.com redirects (302) to `https://app.kmccommander.com/v2/api/swagger` [VERIFIED 7,8]. Endpoint paths: **not verified** (Swagger JSON not retrieved).
-- Auth: KMC guide says copy your API key from Profile > API [VERIFIED 7]. A third-party Python client says requests need a JWT from email + password + licenseId [LIKELY 9]. Which applies to which API version: not documented.
-- That client covers networks, devices, points (read trend, set value), alarms, trends, schedules, update logs [LIKELY 9].
+- Auth: KMC guide says copy your API key from Profile > API [VERIFIED 7]. A third-party Python client documents a JWT obtained from email + password + licenseId [VERIFIED 9 for what that client does]. Which applies to which API version: not documented. KMC's own API docs site (api.docs.kmccommander.com) blocks automated fetching and the Swagger page is an empty shell without a login: use a logged-in browser if you need it.
+- That client covers networks, devices, points (read trend, set value), alarms, trends, schedules, update logs [VERIFIED 9, README function list]. It also has create/update/delete and `set_point_value_by_id` calls: niagara-mcp must not implement any write call; read-only GETs only, and none until the endpoints are verified.
 - Node-RED nodes `v1Login`, `v1Parser` (Zinc to JSON for the older "BX/V1 API"), `verifyJwt`, `setUrl` [VERIFIED 10].
 - Rate: KMC warns Commander "provides data at a finite rate"; limit queries. No number published [VERIFIED 10].
 - MQTT device stream: claimed by a third-party integrator only [LIKELY 25].
 - Licensing: annual "points of interest" licences CMDR-1YR-LIC-000100 to -010000; trends on licensed points do not count; 14-day grace, decommissioned after 60 days [VERIFIED 7,11].
-- Commander BACnet source ports start at 47808 when Max Invoke ID is above 1 (default 1) [VERIFIED 7].
+- Commander BACnet source ports "start with 47808 and go up consecutively" when Max Invoke ID is above 1 (default 1, maximum 5) [VERIFIED 7,30].
 
 ### KMC Connect
 - OPC service and Protocol Gateway service exist [VERIFIED 5]. OPC type not documented.
@@ -309,7 +315,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 1. Confirm the model suffix (C = MS/TP, CE = Ethernet, A = Gen6) and use KMC Connect R1.0.16.20 or later if Gen5 and Gen6 Conquest are mixed [VERIFIED 3,6,16].
 2. Conquest: set name, instance, MAC, baud and Max Master in the box with Connect Lite over NFC (HPO-9003 fob for phones without NFC) [VERIFIED 14,31].
 3. Legacy auto-addressing: set the anchor at MAC 3, keep 0-2 for routers/BAC-A1616, and only lock when the trunk is final (no unlock) [VERIFIED 21].
-4. Set Max Master to 127 or at least the highest MAC on every device; keep the trunk to 128 devices and 4,000 ft of 18 AWG shielded pair [VERIFIED 15,24].
+4. Set Max Master to 127 or at least the highest MAC on every device; plan 32 devices per segment and about 60 per MS/TP network (AN0404A), never more than the router's 128, and 4,000 ft of 18 AWG shielded pair [VERIFIED 15,24,45].
 5. EOL ON at the two physical ends only [VERIFIED 13].
 6. Meter the trunk before power-up blame: A-B about 0.2 VDC, each leg to ground 2.0-2.5 VDC; under 10 kOhm A/B-to-ground on an AppStat means a damaged port [VERIFIED 28,29].
 7. Ethernet Conquest: cable into the Ethernet port, never the yellow Room Sensor port; browse 192.168.1.251, log in `admin`/`admin`, set IP/BBMD [VERIFIED 12,13].
@@ -332,10 +338,10 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 - KMC Connect licence key corrupted -> PC slept or hibernated -> disable sleep and hibernate on the programming PC [VERIFIED 5].
 - AppStat off the trunk, port reads under 10 kOhm to ground -> port damaged, usually from phasing -> fix phasing, replace the unit [VERIFIED 29].
 - Override does not stick or gets overwritten -> Commander manual writes and override schedules also use priority 8 -> check the priority array and agree on priorities with the Commander owner [VERIFIED 7,30].
-- Extra UDP source ports seen from Commander -> Max Invoke ID above 1 -> expected behaviour; allow for it in firewall rules [VERIFIED 7,30; fix UNVERIFIED].
+- Extra UDP source ports seen from Commander -> Max Invoke ID above 1 -> expected behaviour (default 1, maximum 5, ports count up from 47808). KMC's advice: keep Max Invoke ID at 1 if a firewall blocks the extra ports, or open them [VERIFIED 30].
 - Scheduled backups, firmware upgrades and discovery have needed fixes in KMC Connect releases -> stay on the current release; note .bbk vs .bnd backup types [VERIFIED 6].
-- Converge does not configure the field controllers for you; KMC tools reportedly lock when the JACE SMA lapses; a "six programs" limit; BAC-5051 MS/TP port and mini-USB failures -> single practitioner reports; confirm with KMC. The "six programs" claim conflicts with the 10 programs on BAC-93x1ACE [LIKELY 32; VERIFIED 16 for 10].
-- "Niagara compatibility mode" on Conquest firmware R1.2.0.9+ (Connect 1.0.10.4+) -> what it changes is not documented [VERIFIED 6 that it exists].
+- Converge does not configure the field controllers for you; KMC tools reportedly lock when the JACE SMA lapses; a "six programs" limit; BAC-5051 MS/TP port and mini-USB failures -> all from one practitioner thread; confirm with KMC [LIKELY 32, single source]. The "six programs" claim is contradicted for the BAC-93x1A and BAC-93x1ACE, whose datasheets list 10 Control Basic programs; it may describe another model [VERIFIED 16,44 for 10].
+- "Niagara compatibility mode": KMC Connect 1.0.10.4+ supports it on Gen5 Conquest firmware R1.2.0.9+ -> what it changes is not documented; niagara-mcp flags older Gen5 firmware as info only, and skips Gen6 "A" models [VERIFIED 6 that it exists].
 - KMD PID "Repeats" capped at 455 min (legacy KMD only) [VERIFIED 6].
 - Converge GFX graphics dead after a Niagara upgrade -> Converge GFX stops functioning from N4.15 (unsupported after 1 Sept 2025) -> stay below 4.15 or replace the graphics before upgrading [VERIFIED 41].
 - Conquest still on old firmware after a "successful" update -> update not committed until restart -> restart, or use Auto Commit and Restart (Connect 1.0.10.4+) [VERIFIED 6].
@@ -347,7 +353,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 - FlexStat low-limit FDD rule misfires -> firmware R2.1.0.18+ uses DAT, not MAT (AI3), as the low-limit source -> check firmware before choosing the input [VERIFIED 18].
 - Custom Application deploy leaves tables empty, BAC-19xxxx FlexStat cannot be configured, or SimplyVAV audit fails -> KMC Connect too old (needs R1.0.16.15, R1.0.15.5 and 1.0.11.12 respectively; BAC-19xxxx App Library needs R1.0.16.15) -> upgrade Connect [VERIFIED 6].
 - SimplyVAV values never update over COV -> SimplyVAV has no DS-COV-B -> poll [VERIFIED 26].
-- Wrong points tagged after copying a VAV map between models -> instances differ by family (fan BO5 on SimplyVAV, BO6 on BAC-9001) and FlexStat instance meanings changed with firmware (AV40) -> map per model family and read Object_Name [VERIFIED 17,18,33; LIKELY 36].
+- Wrong points tagged after copying a VAV map between models -> instances differ by family (fan BO5 on SimplyVAV, BO6 on BAC-9001) and FlexStat instance meanings changed with firmware (AV40) -> map per model family and read Object_Name [VERIFIED 17,18,33,36].
 
 ## Sources
 
@@ -393,3 +399,7 @@ Suffix decoder for Conquest: "CE" = Ethernet/BACnet IP, "C" or no suffix = MS/TP
 40. KMC Firmware Upgrade Tool Installation and Operation Rev H: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/INSTALLATION-AND-OPERATION-Firmware-Upgrade-Tool-RevH.pdf
 41. KMC TB250619 Converge GFX End-of-Life: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/TB250619_KMC-Converge-GFX-End-of-Life-Announcement.pdf
 42. KMC Workbench datasheet 910-035-14D: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/DS_KMC_Workbench_91003514D.pdf
+43. KMC product page BAC-9311C-AFMS (Airflow Measurement System): https://kmccontrols.com/product/bac-9311c-afms
+44. KMC BAC-93x1A datasheet S92503508D: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/DS_BAC-93x1A_S92503508D.pdf
+45. KMC application note AN0404A Rev B (planning BACnet networks): https://www.KMCcontrols.com/wp-content/uploads/kmc_documents/AN0404A_RevB.pdf
+46. KMC SimplyVAV BAC-8000 datasheet 91503504L (2025; family still current, COV not mentioned): https://kmccontrols.com/wp-content/uploads/kmc_documents/DS_BAC-8000-91503504L_2025.pdf

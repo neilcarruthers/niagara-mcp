@@ -48,6 +48,7 @@ histories:
   backfill_days: 0                    # how far back the first copy reaches; 0 = everything the station holds
   records_per_request: 18             # 18 records fit the JACE's 480-byte APDU in one frame
   retention_days: 730
+  skip_trend_logs: auto               # auto = skip where a vendor bolt-on says to (Trane UC600); true / false forces it
 
 writes:
   enabled: true
@@ -95,10 +96,12 @@ energy:
 # none turns them all off; or list them: [distech, kmc].
 vendors:
   enabled: auto
-  # Read-only web API of a controller, where the bolt-on has one (Distech ECLYPSE, Phoenix PLCnext).
+  # Read-only web API of a controller, where the bolt-on has one (Distech ECLYPSE, Phoenix PLCnext, Metasys server).
   # Credentials are never stored here: name environment variables that hold them.
   # distech:
   #   api: {url: https://10.0.0.30, user_env: ECLYPSE_USER, password_env: ECLYPSE_PASSWORD, verify_tls: true}
+  # jci:      # Metasys ADS/ADX/OAS, REST v6; needs a Metasys user with Access Type = API
+  #   api: {url: https://metasys.example.local, user_env: METASYS_USER, password_env: METASYS_PASSWORD}
   #   (verify_tls: false only on a trusted network; or ca_file: path to the controller's certificate.
   #    Credentials are only sent over https; allow_http: true is for a bench controller on an isolated network.)
 
