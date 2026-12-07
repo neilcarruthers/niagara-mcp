@@ -843,6 +843,21 @@ async def propose_override(point: str, value: float | bool | str, reason: str) -
         warnings.append(f"Priority {prio} already holds {overrides.display_value(p, pa[prio - 1])}; this replaces it.")
     warnings.append("Overrides do not expire. It stays until release_override is called.")
     with closing(_conn()) as conn:
+        _info, act = _vendor_ctx(conn)
+    for prof, line, _ in act:
+        q = prof.line_quirks(line)
+        use = (q.get("priorities") or {}).get(prio)
+        if use:
+            warnings.append(f"{prof.name} uses priority {prio} for: {use}. A vendor tool or operator action at that "
+                            "priority can clear this override, and this override can clear theirs.")
+        if q.get("write_note"):  # a vendor caveat that applies to a write at any priority
+            warnings.append(f"{prof.name}: {q['write_note']}"
+                            + (f" [{q['write_note_status']}]" if q.get("write_note_status") else ""))
+        if q.get("write_refresh_s") and not q.get("write_note"):
+            warnings.append(f"{prof.name}: values written over BACnet are expected to be rewritten at least every "
+                            f"{int(q['write_refresh_s']) // 60} min, or the controller goes back to its local value. "
+                            "A one-time override may not hold; check it with get_priority_array later.")
+    with closing(_conn()) as conn:
         conn.execute("DELETE FROM pending_overrides WHERE expires_ts < ?", (db.now(),))
         conn.execute(
             "INSERT INTO pending_overrides(token, point_id, value, reason, created_ts, expires_ts, preview) "
@@ -2182,6 +2197,9 @@ def _vendor(name: str):
     if key in reg:
         return reg[key]
     for prof in reg.values():
+        if key in (a.lower() for a in prof.aliases):
+            return prof
+    for prof in reg.values():
         if key and (key in prof.name.lower() or prof.name.lower().startswith(key)):
             return prof
     raise ToolError(f"No bolt-on called {name!r}. Bolt-ons: {', '.join(f'{p.id} ({p.name})' for p in reg.values())}.")
@@ -2215,11 +2233,28 @@ def vendor_info() -> dict:
         if isinstance(rpm, int) and int(CFG["poller"]["rpm_batch"]) > rpm:
             advice.append(f"{prof.name}: poller.rpm_batch is {CFG['poller']['rpm_batch']}; {rpm} or fewer is "
                           "suggested for this controller.")
+        if q.get("write_refresh_s"):
+            advice.append(f"{prof.name}: some BACnet-written values must be rewritten every "
+                          f"{int(q['write_refresh_s']) // 60} min or the controller reverts; one-time overrides may "
+                          "not hold." + (f" {q['write_note']}" if q.get("write_note") else ""))
+        elif q.get("write_note"):
+            advice.append(f"{prof.name}: {q['write_note']}")
+        if q.get("skip_trend_logs"):
+            advice.append(f"{prof.name}: the poller does not read this controller's trend logs (reading them can "
+                          "overload it).")
         use = (q.get("priorities") or {}).get(CFG.write_priority)
         if use:
             advice.append(f"{prof.name} uses priority {CFG.write_priority} for: {use}. Overrides from this tool sit in "
                           "the same slot, so a vendor tool or 'set to auto' can clear them, and they can clear the "
-                          "vendor's. Consider writes.priority 9 or 10 for this site.")
+                          "vendor's.")
+            used = q.get("priorities") or {}
+            free = [p for p in range(9, 16) if p not in used]
+            if q.get("priority_advice"):  # the vendor's own release behaviour makes a plain "free slot" list wrong
+                advice.append(f"{prof.name}: {q['priority_advice']}")
+            elif free:
+                advice.append(f"If that matters on this site, priorities this bolt-on does not list a use for: "
+                              f"{', '.join(map(str, free[:4]))} (writes.priority). Agree it with whoever looks after "
+                              "the controller first.")
     if advice:
         out["config_advice"] = advice
     out["available"] = vendors.ids()
@@ -2247,7 +2282,14 @@ def vendor_checks() -> dict:
     findings = [f.as_dict() for f in vendor_common.run(ctx)]
     for prof, line, _ in act:
         ctx.product_line = line
-        for f in vendor_common.health(prof, ctx) + prof.checks(ctx) + prof.compat_findings(info):
+        try:
+            found = vendor_common.health(prof, ctx) + prof.checks(ctx) + prof.compat_findings(info)
+        except Exception as exc:  # noqa: BLE001 - one bolt-on's bug must not hide the other findings
+            findings.append({"bolt_on": prof.id, "level": "info", "check": "bolt_on_error",
+                             "message": f"The {prof.name} bolt-on's checks stopped on an error "
+                                        f"({type(exc).__name__}: {str(exc)[:120]}); its findings are missing from this list."})
+            continue
+        for f in found:
             findings.append({"bolt_on": prof.id, **f.as_dict()})
     order = {"fault": 0, "warn": 1, "info": 2}
     findings.sort(key=lambda f: order.get(f["level"], 3))
@@ -2483,7 +2525,7 @@ async def network_scan(live: bool = True, timeout_s: float = 5.0, target: str = 
         hits = vendors.detect({"vendor_id": d.get("vendor_id"), "vendor": d.get("vendor"), "model": d.get("model")})
         item = {"address": d["address"], "device_instance": d["device_instance"], "name": d.get("name"),
                 "vendor": d.get("vendor"), "vendor_id": d.get("vendor_id"), "model": d.get("model"),
-                "software": d.get("software"), "last_seen": _iso(d.get("last_seen"))}
+                "software": d.get("software"), "firmware": d.get("firmware") or None, "last_seen": _iso(d.get("last_seen"))}
         if hits:
             item["bolt_on"] = hits[0]["id"]
             if not d.get("missed"):
@@ -2495,7 +2537,8 @@ async def network_scan(live: bool = True, timeout_s: float = 5.0, target: str = 
     for pid, items in by_prof.items():
         notes += [{"bolt_on": pid, **f.as_dict()} for f in reg[pid].network_notes(items)]
         for d in items:
-            for f in reg[pid].compat_findings({"model": d.get("model"), "software": d.get("software")}):
+            for f in reg[pid].compat_findings({"model": d.get("model"), "software": d.get("software"),
+                                                   "firmware": d.get("firmware") or None}):
                 notes.append({"bolt_on": pid, "device": d["address"], **f.as_dict()})
     if notes:
         out["vendor_notes"] = notes

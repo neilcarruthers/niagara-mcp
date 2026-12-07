@@ -137,6 +137,7 @@ class Poller:
         for r in removed:
             self.conn.execute("UPDATE alarms SET end_ts=? WHERE id=?", (ts, r["id"]))
             self.open_alarms.pop((r["point_id"], r["kind"]), None)
+        identity_known = True
         try:  # best effort: a controller that ignores these reads must still be polled
             async with self.io_lock:
                 info = await self.client.read_device_info()
@@ -153,6 +154,7 @@ class Poller:
                               "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (db.jd(info),))
         except Exception as exc:  # noqa: BLE001
             log.warning("Could not read the device information: %s", getattr(exc, "message", exc))
+            identity_known = self.conn.execute("SELECT 1 FROM meta WHERE key='device_info'").fetchone() is not None
         self._status(last_discovery_ts=ts, device_instance=instance)
         self._set_online(True)
         summary = {"objects": len(metas), "added": added, "changed": changed, "removed": gone}
@@ -166,7 +168,15 @@ class Poller:
                     raise
                 log.warning("Could not read the schedules: %s", exc.message)
                 summary["schedules"] = {"error": exc.message}
-        if self.cfg["histories"].get("enabled"):
+        if self.cfg["histories"].get("enabled") and not identity_known \
+                and self.cfg["histories"].get("skip_trend_logs", "auto") == "auto":
+            # which controller this is has never been read: do not enumerate trend logs blind (see skip_trend_logs)
+            summary["histories"] = {"skipped": "the controller's identity could not be read; trend logs are "
+                                               "left until it can (or set histories.skip_trend_logs: false)"}
+        elif self.cfg["histories"].get("enabled") and self._vendor_quirk("skip_trend_logs"):
+            summary["histories"] = {"skipped": "the vendor bolt-on says reading this controller's trend logs can "
+                                               "overload it (vendors: skip_trend_logs)"}
+        elif self.cfg["histories"].get("enabled"):
             try:
                 summary["histories"] = await self._discover_histories(log_instances, instance)
             except BacnetError as exc:
@@ -663,8 +673,32 @@ class Poller:
                           (db.now(), state, error, hist["id"]))
         return requests, stored, state
 
+    def _vendor_quirk(self, key: str):
+        """A quirk from the station's active vendor bolt-ons (product line first), or None."""
+        try:
+            import vendors
+
+            row = self.conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
+            info = db.jl(row["value"]) if row else {}
+            if key == "skip_trend_logs":
+                forced = (self.cfg["histories"] or {}).get("skip_trend_logs")
+                if isinstance(forced, bool):  # histories.skip_trend_logs: true / false in config.yaml overrides
+                    return forced
+            for prof, line, _ in vendors.active(self.cfg, info):
+                q = prof.line_quirks(line)
+                if key in q:
+                    return q[key]
+        except Exception:  # noqa: BLE001 - a bolt-on problem must never stop polling
+            log.debug("vendor quirk lookup failed", exc_info=True)
+        return None
+
     async def sync_histories(self, max_requests: int | None = None) -> dict:
         """One pass over every exported history, oldest-synced first."""
+        if self._vendor_quirk("skip_trend_logs"):
+            if not getattr(self, "_skip_logged", False):
+                self._skip_logged = True
+                log.info("Trend logs are not read on this controller (histories.skip_trend_logs / vendor bolt-on).")
+            return {"histories": 0, "requests": 0, "new_records": 0, "catching_up": False, "errors": 0, "skipped": True}
         budget = int(max_requests or self.cfg["histories"]["max_requests_per_pass"])
         tz = trendlog.site_tz(self.cfg)
         logs = self.conn.execute(
@@ -738,10 +772,10 @@ class Poller:
         """Who-Is across the network; remember every device that answers and which went quiet."""
         timeout = max(2.0, min(float(opts.get("timeout_s") or 5), 30.0))
         known = {(r["address"], r["device_instance"]) for r in self.conn.execute(
-            "SELECT address, device_instance FROM network_devices WHERE name IS NOT NULL")}
-        # describing a device costs up to four reads; cap it per scan so polling is not held up for long
+            "SELECT address, device_instance FROM network_devices WHERE name IS NOT NULL AND firmware IS NOT NULL")}
+        # describing a device costs up to five reads; cap it per scan so polling is not held up for long
         # on a big site (the rest are described on the next scan)
-        found = await self.client.discover(opts.get("target") or None, timeout=timeout, known=known, max_details=40,
+        found = await self.client.discover(opts.get("target") or None, timeout=timeout, known=known, max_details=30,
                                            lock=self.io_lock)
         ts = db.now()
         seen = set()
@@ -751,13 +785,14 @@ class Poller:
                 seen.add(key)
                 self.conn.execute(
                     "INSERT INTO network_devices(address, device_instance, vendor_id, name, vendor, model, software, "
-                    "first_seen, last_seen, seen, missed) VALUES (?,?,?,?,?,?,?,?,?,1,0) "
+                    "firmware, first_seen, last_seen, seen, missed) VALUES (?,?,?,?,?,?,?,?,?,?,1,0) "
                     "ON CONFLICT(address, device_instance) DO UPDATE SET vendor_id=excluded.vendor_id, "
-                    "name=COALESCE(excluded.name, name), vendor=COALESCE(excluded.vendor, vendor), "
+                    "name=COALESCE(NULLIF(excluded.name, ''), name, excluded.name), vendor=COALESCE(excluded.vendor, vendor), "
                     "model=COALESCE(excluded.model, model), software=COALESCE(excluded.software, software), "
+                    "firmware=COALESCE(NULLIF(excluded.firmware, ''), firmware, excluded.firmware), "
                     "last_seen=excluded.last_seen, seen=seen+1, missed=0",
                     (d["address"], int(d["device_instance"]), d.get("vendor_id"), d.get("name"), d.get("vendor"),
-                     d.get("model"), d.get("software"), ts, ts))
+                     d.get("model"), d.get("software"), d.get("firmware"), ts, ts))
             if not opts.get("target"):
                 for r in self.conn.execute("SELECT address, device_instance FROM network_devices").fetchall():
                     if (r["address"], r["device_instance"]) not in seen:

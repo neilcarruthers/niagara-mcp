@@ -105,6 +105,9 @@ DEFAULTS: dict[str, Any] = {
     # Station histories: Niagara histories exported as BACnet Trend Log objects.
     "histories": {
         "enabled": True,
+        # "auto": leave trend logs alone where a vendor bolt-on says reading them can overload the
+        # controller (Trane UC600). true / false forces it either way.
+        "skip_trend_logs": "auto",
         "sync_interval_s": 300,
         # How far back to read the first time a history is seen. 0 = everything
         # still in the station's buffer.

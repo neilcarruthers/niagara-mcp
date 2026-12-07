@@ -1,5 +1,45 @@
 # Changelog
 
+## 1.6.0 (2026-12)
+
+Six more vendor bolt-ons (twelve in all) and a verification pass over every one of them. Still tested against
+simulated controllers only.
+
+- **New bolt-ons**:
+  - **Delta Controls**: O3, Red5, enteliBUS, enteliZONE (eZ/eZV, programmable models included), DSC/DAC and
+    older families; O3 firmware vs enteliWEB table; derived network addressing (DNA) checks on MS/TP.
+  - **Reliable Controls**: MACH-Pro family, RC-FLEX, SMART-Space; sourced priority table (8 operator, 9, 10
+    Auto/Control-BASIC; what "return to auto" clears); device ID 0, default IDs and factory IP flagged.
+  - **Automated Logic** (WebCTRL, OptiFlex, ZN/SE/ME) and Carrier i-Vu / Open controllers by model name;
+    Carrier VAV Zone II point names and alarm points.
+  - **Trane**: Tracer SC/SC+, UC210/400/600/800, Symbio 210/400/500/700/800, BCI. The BAS-point write rules
+    per line, and the poller leaves a UC600's trend logs alone (reading them can overload it).
+  - **Siemens**: Desigo PX, PXC3/DXR, PXC4/5/7, PXC.A, APOGEE panels and PTEC, Desigo CC; the APOGEE and
+    Desigo PX priority maps; the 5033 / 47808 port question.
+  - **Schneider Electric**: EcoStruxure Building Operation servers, MP/RP, IP-IO, Continuum b3/bCX, SXWTRC
+    room controllers; EBO upgrade-path rules; b3 name limits.
+- **Johnson Controls now covers Metasys** (same vendor ID): NAE/SNE/SNC engines, CGM/CVM/FEC/VMA field
+  controllers, TEC3000, the Open Application Server, release-version rules, and five read-only Metasys REST
+  v6 actions (`vendor_api vendor=metasys`). `metasys`, `desigo`, `webctrl`, `tracer`, `ebo` and similar names
+  work wherever a bolt-on name is asked for.
+- **Verification round** across all twelve: every UNVERIFIED / LIKELY claim was chased against vendor manuals,
+  PICS and BTL listings. Corrections include Spyder and old ECB controllers supporting COV, KMC and JCI
+  version rules that would have fired on the wrong models, wrong priority advice for APOGEE, Schneider and
+  Trane, and many real model strings the patterns missed. What could not be confirmed is still marked.
+- **Network scans read each device's firmware revision** as well as its software version, so vendor
+  version rules now fire from `network_scan` (database schema 5; existing devices are re-read over the
+  next scans).
+- Detection is stricter: a device whose vendor ID or vendor name belongs to one bolt-on is not also matched
+  by another vendor's model pattern, and a device reporting some other vendor's ID is never matched on a
+  model name alone (Tridium's ID, for Niagara-based products, is the exception).
+- `histories.skip_trend_logs` (`auto` / `true` / `false`); trend logs are also left alone until the
+  controller's identity has been read once.
+- Version rules read the dotted version anywhere in the string; one bolt-on's failing check no longer stops
+  `vendor_checks`.
+- `propose_override` shows vendor caveats that apply at any priority (for example Distech ECB-VAV comm-fail
+  logic at priority 14, room controllers that save priority 1-3 writes to EEPROM), and the advice on which
+  write priority to use lists only slots the vendor has no stated use for.
+
 ## 1.5.0 (2026-12)
 
 Vendor bolt-ons and field tools. Tested against simulated controllers only; vendor facts come from

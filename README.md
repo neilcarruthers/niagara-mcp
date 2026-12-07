@@ -171,7 +171,22 @@ The safety model does not depend on the client. The allowlist, priority floor, o
 
 ## Vendor bolt-ons
 
-Optional modules in `vendors/` that know one manufacturer's controllers: **Honeywell** (WEBs/Optimizer, classic Spyder, Stryker, IRM), **Johnson Controls Facility Explorer** (FX-PC, FX80/FX90, CCT), **KMC** (Conquest, FlexStat, SimplyVAV), **Distech** (ECLYPSE, ECB), **iSMA CONTROLLI** (MAC36, AAC20, FCU, I/O modules) and **Phoenix Contact** (ILC BI, CATAN, PLCnext).
+Optional modules in `vendors/` that know one manufacturer's controllers:
+
+| Bolt-on | Covers |
+|---|---|
+| `honeywell` | WEBs/Optimizer, classic Spyder, Stryker, IRM |
+| `jci` (also `metasys`) | Metasys engines, field controllers, TEC3000, Facility Explorer (FX-PC, FX80/FX90, CCT); read-only Metasys REST |
+| `kmc` | Conquest, FlexStat, SimplyVAV, BAC-5051E |
+| `distech` | ECLYPSE, ECB; read-only ECLYPSE REST |
+| `isma` | MAC36, AAC20, FCU, I/O modules |
+| `phoenix` | ILC BI, CATAN, EMpro; read-only PLCnext REST |
+| `delta` | O3, Red5, enteliBUS, enteliZONE, DSC/DAC |
+| `reliable` | MACH-Pro family, RC-FLEX, SMART-Space |
+| `alc` (also `webctrl`, `i-vu`) | Automated Logic OptiFlex, ZN/SE/ME; Carrier i-Vu / Open by model name |
+| `trane` (also `tracer`, `symbio`) | Tracer SC/SC+, UC210/400/600/800, Symbio |
+| `siemens` (also `desigo`, `apogee`) | Desigo PX, PXC, DXR, APOGEE, Desigo CC |
+| `schneider` (also `ebo`, `continuum`) | EcoStruxure Building Operation, MP/RP, Continuum b3/bCX, SXWTRC |
 
 A bolt-on turns on by itself when the station's controller is recognised by its BACnet vendor ID, vendor name or model (`vendors.enabled: auto`), or you list the ones you want. When on, it:
 
@@ -457,7 +472,7 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 | `sim_jace.py`, `config.sim.yaml`, `config.multi.yaml` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller) and configs for one and two stations. |
 | `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_energy.py`, `test_s223.py`, `test_setup_tools.py`, `test_vendors.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
 | `setup.bat` / `setup.ps1`, `setup.sh` | One-step install for Windows, and for Linux/macOS; runs the wizard the first time. |
-| `vendors/` | Vendor bolt-ons (`honeywell.py`, `jci.py`, `kmc.py`, `distech.py`, `isma.py`, `phoenix.py`), their field guides (`guides/`), points-list importers and the framework (`base.py`). |
+| `vendors/` | Vendor bolt-ons (one module per vendor, e.g. `honeywell.py`, `jci.py`, `trane.py`), their field guides (`guides/`), points-list importers and the framework (`base.py`). |
 | `fieldtools.py`, `vendor_common.py` | Override sweep, network scan analysis, clock check, alarm audit, exports and snapshots; vendor-neutral checks. |
 | `niagara_setup.py`, `doctor.bat` | Setup wizard (`init`), AI-client registration (`register`) and the health check (`doctor`). |
 | `run_poller.bat`, `run_sim.bat`, `run_poller_sim.bat`, `install_poller_task.ps1` | Windows helpers: poller in a window, simulator, always-on scheduled task. |
@@ -481,7 +496,7 @@ Run `doctor.bat` first: it checks each of these and names the fix.
 
 ## What has been tested, and what has not
 
-Tested: the full stack against simulated controllers on Linux with Python 3.13 and 3.14, through a real MCP client over stdio. `e2e_sim.py` (84 checks) covers the original tools. `e2e_features.py` covers two stations at once: alarms, schedule edits and refusals, per-station overrides, fault rules, passive and active commissioning, and reports. `e2e_vendors.py` (45 checks) covers the vendor bolt-ons and field checks against a simulated ECLYPSE. The offline suites also pass. CI runs all of them on every push.
+Tested: the full stack against simulated controllers on Linux with Python 3.13 and 3.14, through a real MCP client over stdio. `e2e_sim.py` (84 checks) covers the original tools. `e2e_features.py` covers two stations at once: alarms, schedule edits and refusals, per-station overrides, fault rules, passive and active commissioning, and reports. `e2e_vendors.py` (48 checks) covers the vendor bolt-ons and field checks against a simulated ECLYPSE. The offline suites also pass. CI runs all of them on every push.
 
 The alarms, schedules, multi-station support, fault detection, commissioning, reports and 223P export have **only been tested against the simulator**. Before relying on them, try each one on a bench JACE.
 
@@ -497,6 +512,7 @@ Not tested, because it needs your machine or station:
 - Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them. In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
 - Controllers other than the simulator, including MS/TP devices behind a router.
 - The vendor bolt-ons against each vendor's hardware: detection strings, the ECLYPSE and PLCnext web APIs (paths are from the vendors' documentation; their JSON has not been seen), and the network-scan rules on real MS/TP trunks.
+- Things one read of a real device would settle (each is marked in its guide): whether Delta and Reliable controllers report a model name at all, and the format of an eZ's firmware string; which vendor ID Honeywell Spyder, JCI FX-PC and FX80/FX90, Carrier i-Vu / Open and Phoenix ILC controllers report; the model and vendor-name strings an APOGEE panel reports; which Device property holds the version on a Metasys engine and a Tracer SC+; and the instance number of an iSMA module in slave mode.
 
 ## Design notes
 
