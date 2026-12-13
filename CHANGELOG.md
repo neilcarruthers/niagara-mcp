@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Checked against real captured BACnet traffic.** New `tests/test_real_apdus.py` (in CI) replays 39 real APDUs from the
+  public captures at kargs.net/captures (fixtures in `tests/fixtures/real_apdus.json`, rebuilt by
+  `tools/extract_real_apdus.py`) through the same client code the tools use, for schedules, trend-log ReadRange,
+  writes and priority arrays, status flags and event state. The captures are other vendors' devices, not Niagara stations.
+  The README now says what that does and does not show.
+- **Schedule times with unspecified seconds or hundredths read as `HH:MM`.** A real device returns hundredths = 255;
+  niagara-mcp showed `00:00:00.255`, which never compared equal to the `00:00` that was written, so a successful
+  exception or weekly write could be reported as a read-back mismatch.
+- **Exception dates compare without their weekday.** A real device's exceptions come back with the weekday filled in
+  (`2012-11-18 (sun)`); a date written without it did not match, so the "already on the schedule" check missed
+  duplicates and a read-back could fail as a mismatch. A weekday on a wildcarded date (`*-*-* (mon)`) still counts.
+
 - **Device strings are cleaned of NUL padding.** A Delta enteliZONE in a public plugfest capture returns
   `"V3.40\x00"`; vendor-name, model, firmware and software strings are now stored without NULs or edge spaces.
 - **Vendor guides updated from public captures:** Delta devices do report Model_Name (2011-era DNT and eZ, build

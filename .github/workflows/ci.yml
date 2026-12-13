@@ -36,6 +36,7 @@ jobs:
           python tests/test_s223.py
           python tests/test_setup_tools.py
           python tests/test_vendors.py
+          python tests/test_real_apdus.py
 
   simulator:
     runs-on: ubuntu-latest
