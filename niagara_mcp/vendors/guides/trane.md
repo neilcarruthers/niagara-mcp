@@ -21,6 +21,7 @@ Trane names objects as spaced English phrases with meaningful suffixes (Local / 
 | Symbio 400-B / 500 | Unit controller (FC/BC/UV, WSHP, VAV) | "BTL certified as a B-BC profile device" | MS/TP; Modbus RTU option (default 19200, holding-register priority 12) | [VERIFIED 4,7] |
 | Symbio 700 | Voyager 3 / Precedent / Odyssey RTU | — | MS/TP default 76800; Modbus | [VERIFIED 3] |
 | Symbio 800 | Chillers, IntelliPak | BTL-30575-1, rev 15, B-AAC + B-RTR + B-BBMD (Jan 2018); DS-COV-A/B; segmentation window 1 (PICS) | BACnet/IP (UDP 47808), MS/TP default 76800, Modbus, LonTalk adapter | [VERIFIED 12,17,18,30] |
+| Seen on the wire (2011 plugfest [35]) | `UC400`: vendor ID 2, Vendor_Name `Trane`, Firmware_Revision `1.00.042`, Application_Software_Version `5.00.009`, Max APDU 480, segmented both ways, protocol rev 8. `Tracer SC`: Max APDU 1024, segmented both ways, rev 8. A third Trane device reported model `BSV` (firmware `v6.97`, software `6.96`, Max APDU 1476) | | | [VERIFIED 35] |
 | Tracer SC+ | Supervisor | B-BC | 3 MS/TP links, IP, BACnet/SC, Modbus RTU/TCP, LonTalk (USB), Comm 3/4, Air-Fi, VRF | [VERIFIED 8,9] |
 | Tracer Ensemble | Enterprise front end | BTL-30974, sw 6.4.348.0, B-AWS + B-SCHUB (Nov 2022) | BACnet/IP, BACnet/SC hub | [VERIFIED 13] |
 | Tracer Concierge | SC+ plus display | — | MS/TP up to 30 per link, Air-Fi | [VERIFIED 25] |
@@ -131,7 +132,7 @@ Naming grammar [VERIFIED pattern 2-8,17]: `Local` = hard-wired sensor; `BAS` = w
 | SC+ BACnet/SC | 5.6 (Sept 2021) = Node only; 5.8 (May 2023) adds Node + Hub and Node + Hub + CA | [VERIFIED 24] |
 | SC+ COV datalogs | 5.5 (Dec 2020) per the round-4 read; an earlier read of the same page gave 5.6 | [LIKELY 24] |
 | SC+ other releases | 5.7 (Dec 2022) BACnet capture, NTP; 6.1 (Jan 2025) updated BTL certification | [VERIFIED 24] |
-| SC+ version on BACnet | Not published which Device property (Firmware_Revision or Application_Software_Version) holds the Synchrony version. niagara-mcp checks both and says so; Symbio BTL firmware strings look like "4.4.44_SCNbuild-Tracer SC-DEVELOPMENT", not a marketing version | [UNVERIFIED 30,31] |
+| SC+ version on BACnet | Not published. Seen on the wire, a legacy Tracer SC (model `Tracer SC`) reported Firmware_Revision `2.6.30_HwVer12A-hydra` (a kernel/hardware build) and Application_Software_Version `v3.00.0558 (release)` (the release) [VERIFIED 35]. Symbio BTL firmware strings have the same build form ("4.4.44_SCNbuild-Tracer SC-DEVELOPMENT") [30,31]. niagara-mcp therefore reads the SC/SC+ release from Application_Software_Version only; that an SC+ does the same is LIKELY | [LIKELY 30,31,35] |
 | SC+ 6.2 (May 2025) | DHCP for BACnet/IP devices, API Builder; Trane Connect SSO needs 6.2+ | [VERIFIED 24] |
 | SC+ upgrades | Blocked when the Software Maintenance Plan has expired | [VERIFIED 8] |
 | TU BACnet Discovery | Needs firmware 8.6+ on all devices | [VERIFIED 15] |
@@ -261,3 +262,4 @@ Naming grammar [VERIFIED pattern 2-8,17]: `Local` = hard-wired sensor; `BAS` = w
 32. Trane Symbio 800 Integration Points List, IntelliPak, BAS-PTS003C-EN (Dec 2025): https://elibrary.tranetechnologies.com/public/commercial-hvac/Literature/Points%20List/BAS-PTS003C-EN_12172025.pdf
 33. Trane Tracer SC+ IT setup card, BAS-SLM054B-EN: https://elibrary.tranetechnologies.com/public/commercial-hvac/Literature/Sales/BAS-SLM054B-EN_09222020.pdf
 34. Tracer Ensemble help, "Device - BMTS, BMTW and BMTX" (customer-hosted copy): https://trane.kellogg.edu/TracerEnsemble/Help/en-US/Status/Legacy_Equipment/Device_—_BMTS_BMTW_and_BMTX.htm
+35. Steve Karg BACnet capture library, plugfest-2011-trane-1.pcap (decoded ReadProperty acks): https://kargs.net/captures/

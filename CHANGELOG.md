@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **Device strings are cleaned of NUL padding.** A Delta enteliZONE in a public plugfest capture returns
+  `"V3.40\x00"`; vendor-name, model, firmware and software strings are now stored without NULs or edge spaces.
+- **Vendor guides updated from public captures:** Delta devices do report Model_Name (2011-era DNT and eZ, build
+  number in Firmware_Revision); a Metasys NAE45 keeps its release in Firmware_Revision (`5.1.0.4400`), with
+  Vendor_Name `JCI`; ALC vendor ID 24 seen in an I-Am. Unit checks now run these real strings through detection.
+- **Tracer SC/SC+ version rules read Application_Software_Version only.** A legacy Tracer SC on the wire kept a kernel build
+  (`2.6.30_HwVer12A-hydra`) in Firmware_Revision, which the firmware-field rules misread as an old SC+ release.
+- **Devices that refuse ReadPropertyMultiple** (an Alerton controller aborting every RPM from a JACE, in a public capture)
+  are read with single reads for an hour once a one-object RPM is refused, instead of re-learning it every poll.
+- Product-line patterns now marked as matching real strings: Trane UC400, Metasys engines, Delta DSC/DAC and BACstat DNT.
+- **Tagger reads Niagara slot-path object names** (`Drivers.BacnetNetwork.<device>.points.<point>`, seen on a real
+  4.14 station): it tags the point name and takes the device as the equipment, instead of failing at confidence 0.
+- **Tagger flags units missing from the export:** a point whose name reads as energy, frequency, power and so on but
+  arrives as `no-units` gets a review note saying where to set the units.
+- **README station prep** now covers what the real bench JACE needed: a non-null Fallback on writable points, the
+  prioritized descriptors, short Object Names, and the four checks a BACnet write must pass (with the Super User test).
+- **`tools/pcap_identity.py`:** prints each device's identity from a Wireshark capture, for field reports.
+
 ## 1.7.0 (2026-12)
 
 Packaging release: `pip install niagara-mcp` now works. No change to the tools, the database or the safety rules.

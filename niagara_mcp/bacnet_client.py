@@ -30,12 +30,14 @@ import logging
 import math
 import socket
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
 from .config import MIN_WRITE_PRIORITY, Config, load_config
 
 log = logging.getLogger("niagara_mcp.bacnet")
+RPM_RETRY_S = 3600  # how long to stay on single reads after a device refuses a minimal RPM
 
 # object types the poller treats as points: bacpypes3 name -> short code
 OBJ_SHORT = {
@@ -56,6 +58,16 @@ MULTISTATE = {"multi-state-input", "multi-state-output", "multi-state-value"}
 # outputs always carry a priority array; values only when exported commandable
 ALWAYS_COMMANDABLE = {"analog-output", "binary-output", "multi-state-output"}
 MAYBE_COMMANDABLE = {"analog-value", "binary-value", "multi-state-value"}
+
+
+
+def clean_text(value: Any) -> str:
+    """A device string as text, without the NUL padding and spaces some controllers add.
+
+    Seen on the wire: a Delta enteliZONE (2011 plugfest capture) returns Application_Software_Version
+    "V3.40\\x00" and Firmware_Revision "1403\\x00".
+    """
+    return str(value).replace("\x00", "").strip()
 
 
 class BacnetError(Exception):
@@ -405,6 +417,10 @@ class BacnetClient:
         self._app = None
         self._addr = None
         self.local_address = ""
+        # Set when the device refuses even a tiny ReadPropertyMultiple but answers single reads (seen on the wire:
+        # an Alerton controller aborting every RPM from a JACE, which kept resending it). Until then, use single
+        # reads; afterwards try RPM again.
+        self._rpm_off_until = 0.0
 
     # ------------------------------------------------------------ lifecycle
     async def start(self) -> None:
@@ -601,7 +617,7 @@ class BacnetClient:
                 try:
                     async with held:
                         value = await asyncio.wait_for(self._app.read_property(src, oid, prop), 2)
-                    entry[name] = str(value)
+                    entry[name] = clean_text(value)
                 except BaseException as exc:
                     if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                         raise
@@ -628,7 +644,7 @@ class BacnetClient:
                     raise
                 continue
             out[key] = int(raw) if key in ("bacnet_protocol_revision", "vendor_id", "max_apdu", "database_revision") \
-                else str(raw)
+                else clean_text(raw)
         return out
 
     async def object_list_all(self) -> list[tuple[str, int]]:
@@ -665,6 +681,8 @@ class BacnetClient:
         A reply that does not fit the JACE's APDU without segmentation is aborted,
         so halve the request until it fits, down to one property per read.
         """
+        if time.monotonic() < self._rpm_off_until:
+            return await self._single_reads(chunk, what)
         try:
             return await self._rpm(chunk, what)
         except BacnetError as exc:
@@ -675,16 +693,27 @@ class BacnetClient:
             out = await self._rpm_adaptive(chunk[:mid], what)
             out.update(await self._rpm_adaptive(chunk[mid:], what))
             return out
-        t, i, props = chunk[0]
+        out = await self._single_reads(chunk, what)
+        # An RPM this small (one object, at most two properties) cannot be too big for any APDU, so a refusal means
+        # the device will not do RPM at all. If single reads work, stop asking for a while.
+        if len(chunk[0][2]) <= 2 and any(not isinstance(v, BacnetError) for v in out.get((chunk[0][0], chunk[0][1]), {}).values()):
+            self._rpm_off_until = time.monotonic() + RPM_RETRY_S
+            log.warning("%s refuses ReadPropertyMultiple; using single reads for %d minutes", self.jace_address,
+                        RPM_RETRY_S // 60)
+        return out
+
+    async def _single_reads(self, chunk, what: str) -> dict:
+        """One ReadProperty per property: the fallback for devices that refuse ReadPropertyMultiple."""
         out: dict = {}
-        for prop in props:
-            try:
-                value = await self._call(self._app.read_property(self._addr, self._oid(t, i), prop), what)
-            except BacnetError as inner:
-                if inner.kind == "timeout":
-                    raise
-                value = inner
-            out.setdefault((t, i), {})[prop] = value
+        for t, i, props in chunk:
+            for prop in props:
+                try:
+                    value = await self._call(self._app.read_property(self._addr, self._oid(t, i), prop), what)
+                except BacnetError as inner:
+                    if inner.kind == "timeout":
+                        raise
+                    value = inner
+                out.setdefault((t, i), {})[prop] = value
         return out
 
     async def _rpm_batched(self, specs, what: str, size: int | None = None) -> dict:

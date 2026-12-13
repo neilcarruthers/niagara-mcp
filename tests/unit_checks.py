@@ -493,5 +493,79 @@ try:
 except ImportError:
     print("  SKIP  brickschema not installed")
 
+# ---- Real device strings (public BACnet captures: 2011 plugfest, ITI ICS-Security-Tools) ----
+print("\nReal device strings from public captures")
+from niagara_mcp.bacnet_client import clean_text  # noqa: E402
+from niagara_mcp import vendors as _vendors  # noqa: E402
+check(clean_text("V3.40\x00") == "V3.40" and clean_text("1403\x00") == "1403", "NUL padding stripped (Delta eZ)")
+check(clean_text(" 4.0 ") == "4.0", "spaces stripped")
+_real = [
+    ({"vendor_id": 8, "model": "DNT-CHM221", "software": "4.0", "firmware": "9927"}, "delta", "bacstat"),
+    ({"vendor_id": 8, "model": "eZ-V304AF", "software": "V3.40", "firmware": "1403"}, "delta", None),
+    ({"vendor_id": 5, "vendor": "JCI", "model": "MS-NAE4510-2", "firmware": "5.1.0.4400"}, "jci", "metasys_engine"),
+    ({"vendor_id": 24}, "alc", None),
+    ({"vendor_id": 24, "vendor": "AutomatedLogic", "model": "LGE"}, "alc", None),
+    ({"vendor_id": 2, "vendor": "Trane", "model": "UC400", "firmware": "1.00.042", "software": "5.00.009"}, "trane", "uc400"),
+    ({"vendor_id": 2, "vendor": "Trane", "model": "Tracer SC"}, "trane", "sc"),
+    ({"vendor_id": 8, "model": "DSC-1616E", "firmware": "15604", "software": "V3.40"}, "delta", "dsc"),
+    ({"vendor_id": 8, "model": "DNT-T103", "firmware": "3319", "software": "4.0"}, "delta", "bacstat"),
+]
+_tr = _vendors.registry()["trane"]
+check(not _tr.compat_findings({"vendor_id": 2, "model": "Tracer SC", "firmware": "4.4.44_SCNbuild-Tracer SC-DEVELOPMENT",
+                               "software": "6.2.1"}),
+      "SC+ 6.2.1 with a build string in Firmware_Revision raises no version warning")
+check(len(_tr.compat_findings({"vendor_id": 2, "model": "Tracer SC", "firmware": "2.6.30_HwVer12A-hydra",
+                               "software": "v3.00.0558 (release)"})) == 2,
+      "legacy Tracer SC v3.00 (real strings) is still flagged as older than SC+ 5.8 / 6.0")
+for _info, _vid, _line in _real:
+    _hits = _vendors.detect(_info)
+    _ok = bool(_hits) and _hits[0]["id"] == _vid and (_line is None or (_hits[0]["line"] and _hits[0]["line"].key == _line))
+    check(_ok, f"real device {_info.get('model') or _info['vendor_id']} -> {_vid}/{_line}", str(_hits[:1]))
+
+# ---- A device that aborts every ReadPropertyMultiple (Alerton/JACE capture) ----
+print("\nRPM refused: fall back to single reads and remember it")
+import asyncio as _aio  # noqa: E402
+from niagara_mcp.bacnet_client import BacnetClient, BacnetError  # noqa: E402
+
+class _FakeApp:
+    def __init__(self):
+        self.reads = 0
+    async def read_property(self, addr, oid, prop):
+        self.reads += 1
+        return 21.5
+
+async def _rpm_refused():
+    c = BacnetClient.__new__(BacnetClient)
+    c.jace_address, c._addr, c._rpm_off_until, c.cfg = "10.0.0.9", None, 0.0, {"poller": {"rpm_batch": 15}}
+    c._app = _FakeApp()
+    calls = {"rpm": 0}
+    async def _rpm(chunk, what):
+        calls["rpm"] += 1
+        raise BacnetError("device_error", "abort: 70")
+    async def _call(coro, what, budget=None):
+        return await coro
+    c._rpm, c._oid, c._call = _rpm, (lambda t, i: (t, i)), _call
+    specs = [("analog-value", n, ["present-value", "status-flags"]) for n in range(1, 9)]
+    first = await c._rpm_batched(specs, "read present values")
+    rpm_first = calls["rpm"]
+    second = await c._rpm_batched(specs, "read present values")
+    return first, second, rpm_first, calls["rpm"]
+
+_first, _second, _rpm1, _rpm2 = _aio.run(_rpm_refused())
+check(len(_first) == 8 and _first[("analog-value", 1)]["present-value"] == 21.5, "values come back through single reads")
+check(_rpm2 == _rpm1, "after a minimal RPM is refused, the next poll skips RPM", f"rpm calls {_rpm1} then {_rpm2}")
+check(len(_second) == 8, "second poll still returns every point")
+
+# ---- Names and units as a real 4.14 station exported them (bench JACE, Dec 2026) ----
+print("\nReal station export quirks")
+from niagara_mcp import tagger as _tg  # noqa: E402
+_slot = _tg.infer({"object_type": "analog-input", "name": "Drivers.BacnetNetwork.PS3HD-R-D-N.points.Current CH1 A",
+                   "description": "", "units": "amperes", "commandable": 0}, {})
+check(_slot.equip and _slot.equip["id"] == "PS3HD-R-D-N" and _slot.tags.get("current") is True,
+      "slot-path name: device becomes the equipment, point read as current", str(_slot.equip))
+_nu = _tg.infer({"object_type": "analog-value", "name": "Imported Energy Sum Element A", "description": "",
+                 "units": "no-units", "commandable": 0}, _tg.load_abbrev(None))
+check(any("no units" in n for n in _nu.notes), "energy point exported as no-units is flagged", "; ".join(_nu.notes))
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)
