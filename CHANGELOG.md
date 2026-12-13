@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: Tracer SC / SC+ compat rules compared Trane's two-digit minor as an integer, so `v5.10` (5.1) passed the "before 5.8" check. Thresholds are now 5.80 / 6.00. Found from real SC+ version strings in internet-scan banners, which also confirm the release sits in Application_Software_Version and the firmware field is an OS build (`R24.V5`).
 - ALC bolt-on: Carrier-branded i-Vu / TruVu models seen in internet-scan banners (TV-ISO-E2, i-Vu Link, iVu Open Router, iVu-Exp, i-Vu CCN Router, PSM-IO) now match the carrier_ivu line under vendor ID 16 or 36. Vendor_Name "Carrier Corporation" is still not claimed on its own.
 - **Niagara 4 identity from real stations:** internet-scan banners show N4 stations report Model_Name `Niagara4 Station`
   (no space), Vendor_Name `Tridium`, firmware the dotted build and software `Tridium <build>`; the simulator profile now

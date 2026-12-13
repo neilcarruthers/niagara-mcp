@@ -91,8 +91,8 @@ UC600_TREND_SCOPE = ("Trane KB 44433560370957 describes a UC600 running a KCC pr
 SUPERVISOR_RE = r"tracer\s*sc(\+|\b)|\bconcierge\b|\bensemble\b|\bTES\s+Workstation\b"
 BCU_RE = r"tracer\s+building\s+control\s+unit|\bBMT[SWX]\b"
 # Which Device property carries the SC+ (Synchrony) version is not published, so each SC+ rule exists twice
-SC_VERSION_NOTE = ("; the rule is from Trane's release notes and reads Application_Software_Version (where a legacy Tracer "
-                   "SC kept its release); confirm the version in the SC+ web UI")
+SC_VERSION_NOTE = ("; the rule is from Trane's release notes and reads Application_Software_Version, where Tracer SC and "
+                   "SC+ report their release (e.g. \"v6.40.2415 (release)\")")
 # BAS sensor points with a documented 15-minute rule
 S400_REFRESH_RE = r"^(Space Temperature|Outdoor Air Temp(erature)?|Space Humidity|(Entering|Source) Water Temp(erature)?) BAS$"
 S700_REFRESH_RE = (r"^(Outdoor Air Temperature|Space Temperature|Outdoor Air Humidity|Space Static Pressure|"
@@ -253,14 +253,18 @@ class Trane(VendorProfile):
         # Application_Software_Version ("v3.00.0558 (release)") and a kernel/hardware build in Firmware_Revision
         # ("2.6.30_HwVer12A-hydra", 2011 plugfest capture); Symbio BTL firmware strings have the same build form.
         # Reading Firmware_Revision would compare "2.6.30" or "4.4.44" against SC+ releases, so the rules read the
-        # software version only. LIKELY: no SC+ has been seen on the wire yet.
+        # software version only. Internet-scan banners (Dec 2026) confirm the split on real SC+ units: Firmware_Revision
+        # holds an OS build ("R24.V5", "R15.V2", "4.4.44_Zeus-DEV1.0.0") and Application_Software_Version the release
+        # ("v6.40.2415 (release)"). The feature claims themselves stay LIKELY (release notes only).
+        # Trane writes the minor as two digits: v5.10 is 5.1, not 5.10 (build numbers rise 5.10.1311 < 5.50.1525 <
+        # 5.80.1821 < 6.00.2017). version_tuple compares parts as integers, so thresholds are written 5.80 / 6.00.
         CompatRule("sc_comm34_sw", "Tracer SC+ before 6.0 needs a communication bridge for Comm 3/4 legacy controllers "
                    "(6.0, June 2024, wires them directly)" + SC_VERSION_NOTE,
-                   model_re=r"tracer\s*sc", field="software", max_version="6.0", level="info", status="LIKELY",
+                   model_re=r"tracer\s*sc", field="software", max_version="6.00", level="info", status="LIKELY",
                    source="SC+ release highlights BAS-SLB131; Product Data BAS-PRD038Q"),
         CompatRule("sc_bacnet_sc_sw", "Tracer SC+ before 5.8 is a BACnet/SC Node only (Hub and CA from 5.8, May 2023)"
                    + SC_VERSION_NOTE,
-                   model_re=r"tracer\s*sc", field="software", max_version="5.8", level="info", status="LIKELY",
+                   model_re=r"tracer\s*sc", field="software", max_version="5.80", level="info", status="LIKELY",
                    source="SC+ release highlights BAS-SLB131"),
     )
     tools = {

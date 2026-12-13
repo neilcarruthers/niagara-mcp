@@ -650,6 +650,19 @@ for _vid, _m, _vend, _line in [(8, "DSC_1616E", "delta", "dsc"), (8, "DSC_R2424E
     check(bool(_h) and _h[0]["id"] == _vend and _h[0]["line"] is not None and _h[0]["line"].key == _line,
           f"{_m!r} -> {_vend}/{_line}", str(_h[:1]))
 
+# ---- Tracer SC / SC+ version fields as internet-scan banners show them ----
+print("\nTracer SC+ version strings seen in internet-scan banners")
+from niagara_mcp.vendors import trane as _trane  # noqa: E402
+from niagara_mcp.vendors.base import compat_hits as _ch  # noqa: E402
+for _m, _fw, _sw, _want in [("Tracer SC+", "R24.V5", "v6.40.2415 (release)", set()),
+                            ("Tracer SC+", "4.4.44_Zeus-DEV1.0.0", "v5.10.1311 (release)", {"sc_comm34_sw", "sc_bacnet_sc_sw"}),  # 5.10 = 5.1
+                            ("Tracer SC+", "4.4.44_SCNbuild", "v5.50.1525 (release)", {"sc_comm34_sw", "sc_bacnet_sc_sw"}),
+                            ("Tracer SC+", "R15.V2", "v5.80.1821 (release)", {"sc_comm34_sw"}),
+                            ("Tracer SC", "2.6.30_HwVer12AB-hydra", "v4.40.1230 (release)", {"sc_comm34_sw", "sc_bacnet_sc_sw"})]:
+    _ids = {f.check[len("compat_"):] for f in _ch(_trane.PROFILE.compat, {"vendor_id": 2, "model": _m, "firmware": _fw, "software": _sw})
+            if f.check.startswith("compat_sc_")}
+    check(_ids == _want, f"{_m} fw {_fw!r} sw {_sw!r} -> {sorted(_want)}", str(sorted(_ids)))
+
 # ---- Niagara station identity as public scan banners show it (Shodan BACnet banners, N4 4.3 to 4.14; AX; OEM) ----
 print("\nNiagara identity strings seen on real stations")
 import os as _os  # noqa: E402
