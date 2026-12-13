@@ -19,6 +19,24 @@
 - **README station prep** now covers what the real bench JACE needed: a non-null Fallback on writable points, the
   prioritized descriptors, short Object Names, and the four checks a BACnet write must pass (with the Super User test).
 - **`tools/pcap_identity.py`:** prints each device's identity from a Wireshark capture, for field reports.
+- **Vendor guides: evidence from the full kargs.net capture sweep (214 captures), BTL listings and PICS.** Reliable
+  controllers do report Model_Name (`MACH-ProSys`, `MACH2`, `ETHER-Link`; the ProSys firmware is a composite
+  `7.06.14765|01,01|...`); a TAC b3810 keeps its version in Application_Software_Version prefixed `Firmware `;
+  Siemens PXC4/5 firmware appears as `FW=02.20.121.18-55`; Honeywell PEC and ComfortPoint PICS print vendor 17 (sibling
+  products, Spyder still unconfirmed); Alerton, Delta (`Delta Controls`), ALC (`AutomatedLogic`), FX-PCA (`Johnson
+  Controls®`, both version fields populated), ECLYPSE and Symbio string formats added. Each is tagged by its source.
+- **Phoenix PLCnext guide corrected:** "HTTPS only" and "authentication on by default" are not in the docs and are now
+  UNVERIFIED; the bolt-on's unversioned, session-less read is flagged as a likely 401 (the working traces are versioned
+  with a session). Distech guide notes the `ECLYPSERESTSESSIONID` cookie. No HTTP code changed.
+- **Model matches marked VERIFIED:** Reliable MACH-ProSys and Continuum b3 (real Model_Name strings seen).
+- **JCI detection also matches the vendor name `JCI`** (what an NAE answers), alongside `Johnson Controls` and
+  `Facility Explorer`; the vendor ID still decides first.
+- **Unit checks** run the real Reliable, TAC, Siemens, Honeywell, Carrier, Distech and Tridium version strings through
+  the version parser and the compat rules, and detect devices by the vendor names seen in captures and PICS.
+- **README:** what a NiagaraAX station reports (Max APDU 480, `Tridium 3.6.38`), schedules are exported through the
+  Export Table (TriggerSchedule cannot be), one alarm extension per exported point, histories answer by time and
+  position only (sequence needs a BacnetTrendLogExt), "Server capability not licensed" marked as unconfirmed wording,
+  and the null-Fallback and role/category write checks marked as bench findings.
 
 ## 1.7.0 (2026-12)
 

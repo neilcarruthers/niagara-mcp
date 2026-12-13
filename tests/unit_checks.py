@@ -509,6 +509,20 @@ _real = [
     ({"vendor_id": 2, "vendor": "Trane", "model": "Tracer SC"}, "trane", "sc"),
     ({"vendor_id": 8, "model": "DSC-1616E", "firmware": "15604", "software": "V3.40"}, "delta", "dsc"),
     ({"vendor_id": 8, "model": "DNT-T103", "firmware": "3319", "software": "4.0"}, "delta", "bacstat"),
+    # Reliable (TestRun4 capture), TAC (plugfest EPICS), PICS strings of other vendors
+    ({"vendor_id": 35, "vendor": "Reliable Controls Corporation", "model": "MACH-ProSys",
+      "firmware": "7.06.14765|01,01|--,--|--,--|--,--|--,--|--,--|--,--|--,--"}, "reliable", "prosys"),
+    ({"vendor_id": 35, "vendor": "Reliable Controls Corporation", "model": "MACH2", "firmware": "6.43 "}, "reliable", None),
+    ({"vendor_id": 10, "vendor": "TAC", "model": "b3810", "firmware": "Bootloader 4.400032",
+      "software": "Firmware 4.400032"}, "schneider", "b3"),
+    ({"vendor_id": 10, "vendor": "TAC", "model": "Continuum Cyberstation"}, "schneider", None),
+    ({"vendor": "Johnson Controls\u00ae", "model": "FX-PCA2513-0"}, "jci", "fx_pc"),  # PICS spelling, no vendor ID
+    ({"vendor": "JCI", "model": "MS-NAE4510-2"}, "jci", "metasys_engine"),  # NAE's name on the wire, no vendor ID
+    ({"vendor": "Global Control 5 S.A.", "model": "iSMA-B-AAC20"}, "isma", "aac20"),  # BTL-30607 company name
+    ({"vendor": "Delta Controls", "model": "DSC-1616E"}, "delta", "dsc"),
+    ({"vendor": "AutomatedLogic", "model": "LGE"}, "alc", None),
+    ({"vendor": "Distech Controls Inc.", "model": "ECYA1000 24 SVS"}, "distech", None),
+    ({"vendor_id": 7, "model": "PXC24.2-UCM.A", "firmware": "3.2.2"}, "siemens", None),
 ]
 _tr = _vendors.registry()["trane"]
 check(not _tr.compat_findings({"vendor_id": 2, "model": "Tracer SC", "firmware": "4.4.44_SCNbuild-Tracer SC-DEVELOPMENT",
@@ -517,6 +531,40 @@ check(not _tr.compat_findings({"vendor_id": 2, "model": "Tracer SC", "firmware":
 check(len(_tr.compat_findings({"vendor_id": 2, "model": "Tracer SC", "firmware": "2.6.30_HwVer12A-hydra",
                                "software": "v3.00.0558 (release)"})) == 2,
       "legacy Tracer SC v3.00 (real strings) is still flagged as older than SC+ 5.8 / 6.0")
+# version strings as real devices print them: the parser must pick the release, not a build or a prefix
+from niagara_mcp.vendors.base import version_tuple as _vt  # noqa: E402
+for _txt, _want in (("7.06.14765|01,01|--,--|--,--|--,--|--,--|--,--|--,--|--,--", (7, 6, 14765)),  # Reliable composite
+                    ("6.43 ", (6, 43)),
+                    ("Firmware 4.400032", (4, 400032)),  # TAC b3 Application_Software_Version
+                    ("Bootloader 4.400032", (4, 400032)),  # TAC b3 Firmware_Revision
+                    ("FW=02.20.121.18-55", (2, 20, 121, 18)),  # Siemens PXC4/5, "-NN" suffix dropped
+                    ("02.20.172.27", (2, 20, 172, 27)),
+                    ("FW=V6", (6,)),  # Desigo PX PICS
+                    ("FW=01.21.31.110;WPC=1.4.130;SVS300.1:SBC=13.21;", (1, 21, 31, 110)),
+                    ("1.00 (build 05)", (1, 0)),  # Honeywell Spyder Micro
+                    ("Tridium 3.6.38", (3, 6, 38)),
+                    ("6.00a-069", (6, 0)),  # Carrier Open BTL software version
+                    ("1.14.17053.1", (1, 14, 17053, 1))):  # Distech ECLYPSE
+    check(_vt(_txt) == _want, f"version_tuple({_txt!r})", str(_vt(_txt)))
+_rl, _sc, _sm = (_vendors.registry()[k] for k in ("reliable", "schneider", "siemens"))
+_pros = {"vendor_id": 35, "model": "MACH-ProSys", "firmware": "7.06.14765|01,01|--,--|--,--|--,--|--,--|--,--|--,--|--,--"}
+check([f.check for f in _rl.compat_findings(_pros)] == ["compat_host_mpa_alarms"],
+      "Reliable composite firmware 7.06 is below the 7.50 host rule and not mistaken for v8",
+      str([f.check for f in _rl.compat_findings(_pros)]))
+check(not _rl.compat_findings({**_pros, "firmware": "7.50.14000|01,01"}), "Reliable 7.50 build 14000 is not below 7.50")
+check(not _sc.compat_findings({"vendor_id": 10, "model": "b3810", "firmware": "Bootloader 4.400032",
+                               "software": "Firmware 4.400032"}),
+      "TAC b3810 prefixed version strings raise no EBO version rule")
+_pxc = {"vendor_id": 7, "model": "PXC5.E003"}
+check("compat_pxc457_dcc_import" in {f.check for f in _sm.compat_findings({**_pxc, "firmware": "FW=02.20.121.18-55"})},
+      "Siemens PXC5 'FW=02.20.121.18-55' reads as 2.20.121 (below 2.20.172)")
+check(not _sm.compat_findings({**_pxc, "firmware": "02.20.172.27"}), "Siemens PXC5 02.20.172.27 passes the Desigo CC import rule")
+check("compat_pxc_compact_btl" in {f.check for f in _sm.compat_findings({"vendor_id": 7, "model": "PXC24.2-UCM.A",
+                                                                        "firmware": "2.9"})},
+      "Siemens model string PXC24.2-UCM.A reaches the Compact rules")
+check(next(l for l in _rl.product_lines if l.key == "prosys").model_status == "VERIFIED"
+      and next(l for l in _sc.product_lines if l.key == "b3").model_status == "VERIFIED",
+      "prosys and b3 model matches are marked VERIFIED (real strings seen)")
 for _info, _vid, _line in _real:
     _hits = _vendors.detect(_info)
     _ok = bool(_hits) and _hits[0]["id"] == _vid and (_line is None or (_hits[0]["line"] and _hits[0]["line"].key == _line))

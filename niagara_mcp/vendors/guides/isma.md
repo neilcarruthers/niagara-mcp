@@ -12,6 +12,7 @@ Not covered by the bolt-on (on the iSMA portal, no model matching or point lists
 - Do not match on Sauter (80) or IMI Hydronic (926); those are different vendor IDs [VERIFIED 4].
 - nano EDGE ENGINE (RAC18-IP etc.) reports vendor id **826** [VERIFIED 44].
 - MAC36NL/PRO may report Tridium's (or another) vendor ID instead of 826 because they run a Niagara station. Still not confirmed; identify by `model-name` and `application-software-version` (Niagara build, e.g. 4.12.2.16) [UNVERIFIED].
+- BTL-30607 (AAC20 family, tested Jul 2020) prints firmware `6.0`, rev 16, B-AAC, and files the product under **"Global Control 5 S.A."** (Warsaw), the pre-iSMA company name; BTL-31115 (MAC36NL) prints `4.12.2.16`, a Niagara build, rev 15, B-BC. Neither prints the vendor ID [VERIFIED as listed 9, 5]. The bolt-on's vendor-name pattern accepts `iSMA`, `Global Control 5` and `GC5`, so a device that still reports the old company name is found when the vendor ID is not 826.
 - Not documented: the `model-name` a device actually returns for MAC36NL, AAC20, FCU. BTL listing model strings: `iSMA-B-MAC36NL`, `-RS`, `-M`; `iSMA-B-AAC20`, `-D`, `-M`, `-LCD`, `-LCD-D`, `-LCD-M`; `RAC18-IP`, `VAV14-IP` [VERIFIED 5, 9, 12]. BTL-31115 does not state the MAC36NL vendor ID [VERIFIED 5]. nEE device name is generated from the model (LocalDevice named model + serial number) [VERIFIED 44, 45].
 
 | Family | Models | What it is | BACnet profile / BTL |

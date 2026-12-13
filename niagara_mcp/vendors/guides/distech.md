@@ -24,7 +24,8 @@ Not covered by the bolt-on's model matching: EC-BOS / EC-Net stations (Niagara J
 | ECB AAC series | BTL-31023: ECB-300, 350, 400, 403, 410, 413, 450, 453, 600, 610, 650 (A:3.12.20322.1) | B-AAC, rev 15 (Dec 2020) | DS-COV-A/B, DS-COVU-A/B; AE-N-I-B, AE-ACK-B, AE-ASUM-B, AE-ESUM-B, AE-INFO-B, SCHED-I-B, Notification Class | [VERIFIED 36] |
 | ECL | ECL-103, ECL-VAV, ECL-PTU | LonWorks; EC-Net reaches them through LONWORKS | | [VERIFIED 18] |
 
-- ECLYPSE BTL-31198 exists; its contents (revision, BACnet/SC) were not read (PDF failed twice) [VERIFIED 15].
+- ECLYPSE BTL-31198 (ECY-APEX-BI, ECY-S1000-BI, ECY-650/600/450/400/303-BI, ECY-PTU-*, ECY-VAV*, ECY-STAT-*-BI) was read on 2026-12-13 through a summarising fetch tool: firmware `1.22.23149.1`, protocol revision 22 (as reported), B-BC, no vendor ID [VERIFIED as listed 15].
+- Strings in the PICS and listings [VERIFIED as listed 13,14,15]: the A1000 PICS prints Vendor_Name `Distech Controls Inc.`, Firmware `1.14.17053.1` and Application Software `1.7.17053.228`; the nLight ECLYPSE PICS prints `Distech Controls Inc.`, Firmware `1.14.15306.1`, Application Software `1.4.16189.10`. Model_Name is listed as a property with no value in the A1000 PICS; the product models are `ECYA1000 24 SVS` / `ECYA1000 24 BAC SVS`. So an ECLYPSE has **both** version fields populated, four dotted parts with a 5-digit build; the release is the leading `1.14` / `1.22`. The bolt-on's `\bdistech\b` vendor-name pattern matches `Distech Controls Inc.`. No ECLYPSE capture was seen, so what a live unit returns in Model_Name is still unconfirmed [UNVERIFIED].
 - COV: DS-COV-A/B is a listed BIBB on every ECB listing: BTL-30229 (2013, rev 9, fw 1.2.13337.1), BTL-31024 and BTL-31023 (2020, rev 15; these add DS-COVU-A/B) [VERIFIED 12,35,36]. This corrects the earlier "COV only from the 2020 firmware" reading. A listing is the tested capability, not a field test of every unit: confirm with a real subscription and poll if it is refused.
 
 ### Proprietary properties (ECLYPSE A1000 PICS) [VERIFIED 13]
@@ -205,6 +206,7 @@ Names were read through a summarising fetcher: spot-check spelling against the P
 - Base: `https://<controller>/api/rest/v1/...`; Distech's CloudRelay README shows `GET https://10.0.0.1/api/rest/v1/info` [VERIFIED 6].
 - Auth: **HTTP Basic** [VERIFIED 3,6]. Users come from web UI User Management (local or RADIUS) [LIKELY 10]; the APEX guide has a User Management section but no text on API accounts, so this stays unconfirmed.
 - Responses: "appropriate HTTP status codes for every request" [VERIFIED 4]; JSON body, href-linked (HATEOAS style), e.g. `{"device":{"href":"/api/rest/v1/info/device","name":"device"},"apiRevision":"8.0",...}` [VERIFIED 6, CloudRelay README sample].
+- Session cookie: the CloudRelay README's sample response carries `Set-Cookie: ECLYPSERESTSESSIONID=...;Secure;HttpOnly`, so the controller opens a server-side session on a Basic-auth request [VERIFIED 6]. niagara-mcp's HTTP client keeps no cookies and sends Basic on every GET, so each call may open a new session [inference, untested on hardware]; session limits and timeouts are not documented [UNVERIFIED].
 - Rate limits: none published. Licensing: standard ECLYPSE feature [VERIFIED 22]; on non-Distech-branded Niagara, EC-Net's RestService needs a licence [VERIFIED 16,18].
 
 **Confirmed endpoints** (wiki page titles, paths under `/api/rest/v1`) [VERIFIED 5]:
@@ -234,6 +236,7 @@ GET  /protocols/bacnet/communication/network/mstp-ports
 GET  /protocols/bacnet/communication/network/mstp-ports/{id}/
 POST /protocols/bacnet/communication/network/mstp-ports/{id}/
 ```
+Further endpoint titles in the wiki that the bolt-on does not call [VERIFIED 5 that the titles exist]: `GET /info/supported-services`, `GET /info/network`, `GET /info/extension-management`, `POST /protocols/bacnet/local/objects/read-property-multiple` and `GET /protocols/bacnet/local/objects/overrides`. `mstp-ports` is listed above from an earlier read; it did not turn up again in the 2026-12-13 title search [UNVERIFIED].
 **Not confirmed (payload formats unknown, capture from a live controller before coding)** [UNVERIFIED]:
 - `{objectType}` spelling (e.g. `analog-value` vs `analogValue`).
 - JSON property names in requests and responses, and the write-property-multiple body.
@@ -312,7 +315,7 @@ POST /protocols/bacnet/communication/network/mstp-ports/{id}/
 12. BTL Listing 30229, Distech ECB: https://www.bacnetinternational.net/btl/listings/distech%20controls,%20inc./BTL_Listing_30229_Distech_ECB-VAV.pdf
 13. ECLYPSE A1000 B-BC PICS: https://www.bacnetinternational.net/catalog/manu/acuity%20brands/eclypse_a1000_b-bc_pics_10_en.pdf
 14. nLight ECLYPSE B-BC PICS: https://nLight.acuitybrands.com/-/media/abl/nlight/files/resources/specification-tools/nlight-eclypse-b-bc_pics_10_en-pdf.pdf
-15. BTL Listing 31198, Distech ECLYPSE (title seen, PDF not readable): https://bacnetinternational.net/btl/listings/distech%20controls%20inc./BTL_Listing_31198_DistechControls_ECLYPSE.pdf
+15. BTL Listing 31198, Distech ECLYPSE (read 2026-12-13 as a fetch-tool summary; earlier reads failed): https://bacnetinternational.net/btl/listings/distech%20controls%20inc./BTL_Listing_31198_DistechControls_ECLYPSE.pdf
 16. EC-gfxProgram Getting Started UG: https://docs-be.distech-controls.com/bundle/EC-gfxProgram-Getting-Started_UG/raw/resource/enus/EC-gfxProgram%20Getting%20Started_UG.pdf
 17. EC-gfxProgram spec sheet: https://docs-be.distech-controls.com/bundle/EC-gfxProgram_SP/raw/resource/enus/EC-gfxProgram_SP.pdf
 18. EC-Net Support Pack UG: https://docs-be.distech-controls.com/bundle/EC-Net-Support-Pack_UG/raw/resource/enus/EC-Net-Support-Pack_UG.pdf
