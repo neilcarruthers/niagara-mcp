@@ -284,6 +284,10 @@ def _time_text(t: Any) -> str:
         text = str(t)
         h, m, s = (int(x) for x in text.split(".")[0].split(":"))
         hs = int(text.split(".")[1]) if "." in text else 0
+    # 255 = "unspecified". Seconds and hundredths left unspecified mean :00 (a real device wrote hundredths = 255
+    # on every schedule time); without this "07:00" read back as "07:00:00.255" and never matched what was written.
+    s = 0 if s == 255 else s
+    hs = 0 if hs == 255 else hs
     out = f"{h:02d}:{m:02d}"
     if s or hs:
         out += f":{s:02d}"
