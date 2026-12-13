@@ -1,21 +1,89 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
 [project]
 name = "niagara-mcp"
-version = "1.6.0"
+dynamic = ["version"]  # single source: niagara_mcp/__init__.py
 description = "MCP server that lets Claude read points, check health and place confirmed overrides on a Niagara 4 JACE over BACnet/IP."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Neil Carruthers" }]
 requires-python = ">=3.11"
+keywords = [
+    "mcp", "model-context-protocol", "niagara", "niagara4", "tridium", "jace", "bacnet", "bacnet-ip",
+    "bas", "building-automation", "hvac", "brick", "haystack", "ashrae-223p", "claude",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Manufacturing",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Home Automation",
+    "Topic :: System :: Networking",
+]
+# Pinned to the versions this project was built and tested against (Dec 2026); requirements.txt carries the
+# same pins for the git-clone / .bat install. mcp 2.x is a different API from 1.x (FastMCP became
+# MCPServer); do not unpin casually. brickschema sets the Brick class names, so keep it pinned too.
+dependencies = [
+    "mcp==2.3.0",
+    "BAC0==2026.7.25",
+    "bacpypes3==0.1.1",
+    "PyYAML==6.0.4",
+    "tzdata>=2025.1",
+    "brickschema==0.8.0",
+    "openpyxl==3.1.5",       # Excel points lists (import_points_list)
+    "pdfplumber==0.11.11",   # text-layer cross-check of drawing PDFs
+    "platformdirs>=4.2",     # per-user home folder when not run from a git clone
+]
+
+[project.optional-dependencies]
+dev = ["ruff", "build"]
+
+[project.scripts]
+niagara-mcp = "niagara_mcp.__main__:main"
+niagara-mcp-poller = "niagara_mcp.poller:main"
+niagara-mcp-setup = "niagara_mcp.niagara_setup:main"
+niagara-mcp-sim = "niagara_mcp.sim_jace:main"
+niagara-mcp-report = "niagara_mcp.report:main"
+niagara-mcp-bacnet = "niagara_mcp.bacnet_client:main"
+niagara-mcp-s223 = "niagara_mcp.s223:main"
 
 [project.urls]
 Homepage = "https://github.com/neilcarruthers/niagara-mcp"
+Repository = "https://github.com/neilcarruthers/niagara-mcp"
 Issues = "https://github.com/neilcarruthers/niagara-mcp/issues"
-# Runtime dependencies are pinned in requirements.txt; install with
-#   pip install -r requirements.txt
+Changelog = "https://github.com/neilcarruthers/niagara-mcp/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "niagara_mcp/__init__.py"
+
+# Everything under niagara_mcp/ ships, including vendors/guides/*.md and configs/*.yaml
+[tool.hatch.build.targets.wheel]
+packages = ["niagara_mcp"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/niagara_mcp",
+    "/tests",
+    "/server.py", "/poller.py", "/niagara_setup.py", "/sim_jace.py", "/report.py", "/bacnet_client.py", "/s223.py",
+    "/requirements.txt", "/server.json", "/claude_desktop_config.example.json", "/claude_desktop_config.pip.example.json",
+    "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md", "/LICENSE",
+]
 
 [tool.ruff]
 line-length = 130
 target-version = "py311"
-extend-exclude = [".venv", "data", "logs"]
+extend-exclude = [".venv", "data", "logs", "build", "dist"]
 
 [tool.ruff.lint]
 select = ["E9", "F", "B"]
