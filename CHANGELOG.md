@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.7.0 (2026-12)
+
+Packaging release: `pip install niagara-mcp` now works. No change to the tools, the database or the safety rules.
+
+- **Package layout.** All modules moved into the `niagara_mcp` package (history kept), with `vendors/` (and its
+  `guides/`) as `niagara_mcp/vendors/`, and the example, simulator and multi-station configs in
+  `niagara_mcp/configs/`. Imports are package-relative; the `sys.path` tricks are gone.
+- **Commands** (installed by pip): `niagara-mcp` (the server), `niagara-mcp-poller`, `niagara-mcp-setup`
+  (`init`, `register`, `doctor`), `niagara-mcp-sim`, `niagara-mcp-report`, `niagara-mcp-bacnet`, `niagara-mcp-s223`.
+  `python -m niagara_mcp` starts the server too. Pinned dependencies are unchanged; `platformdirs` is new.
+- **Where files live** (`niagara_mcp/paths.py`, used by the server, poller, wizard and tools). The home folder
+  that holds `config.yaml`, `data/`, `logs/`, `reports/` and `ontology/` is, first match wins:
+  1. `NIAGARA_MCP_HOME`;
+  2. the current folder, or the git clone the code runs from, if it already has a `config.yaml` or a `data/` folder;
+  3. a per-user folder (`%LOCALAPPDATA%\niagara-mcp`, `~/Library/Application Support/niagara-mcp`,
+     `~/.local/share/niagara-mcp`).
+  A git clone with its `config.yaml` and `data\` behaves as before. `NIAGARA_MCP_CONFIG` still overrides the config
+  file, and relative paths in a config are taken from the folder holding that file. The 223P ontology is now
+  fetched to `<home>/ontology/223p.ttl` (`NIAGARA_MCP_223P_ONTOLOGY` still overrides it).
+- **Git clones keep working.** `server.py`, `poller.py`, `niagara_setup.py`, `sim_jace.py`, `report.py`,
+  `bacnet_client.py` and `s223.py` in the top folder are launchers for the package, so existing Claude Desktop
+  entries, `.bat` files and scheduled tasks need no change. `setup.bat`, `setup.ps1` and `setup.sh` also install the
+  folder as an editable package. A `NIAGARA_MCP_CONFIG` that names `config.sim.yaml` or `config.multi.yaml` in the
+  old place now finds the copy shipped in the package.
+- `niagara-mcp-setup register` writes the `niagara-mcp` command into Claude Desktop's config when installed from
+  PyPI (and `server.py` when run from a clone); `doctor` recognises both and reports the home folder.
+- Release automation: CI builds the sdist and wheel and smoke-tests the wheel in a clean virtual environment;
+  publishing a GitHub release uploads to PyPI (trusted publishing) and lists the server in the MCP Registry
+  (`server.json`).
+
 ## 1.6.0 (2026-12)
 
 Six more vendor bolt-ons (twelve in all) and a verification pass over every one of them. Still tested against

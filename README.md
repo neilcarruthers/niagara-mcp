@@ -1,5 +1,7 @@
 # niagara-mcp
 
+<!-- mcp-name: io.github.neilcarruthers/niagara-mcp -->
+
 A local [Model Context Protocol](https://modelcontextprotocol.io) server that lets Claude Desktop (or any other MCP client, see [Other AI clients](#other-ai-clients)) work with Niagara 4 JACEs and other BACnet/IP controllers. Claude can:
 
 - read points, check station health and pull history
@@ -15,10 +17,10 @@ One setup can cover several stations.
 
 > **Safety first.** This tool can command live building equipment. Writes are limited to an allowlist, priority 8 or lower, and a two-step confirm, but you are responsible for what it is pointed at. Try it on the simulator and a bench JACE before any occupied building. See [SECURITY.md](SECURITY.md).
 
-**Requirements:** Python 3.11+ (tested on 3.13 and 3.14), Claude Desktop or another MCP client, and a Niagara 4 station with BACnet/IP export enabled. The helper scripts are written for Windows; `setup.sh` covers Linux and macOS.
+**Requirements:** Python 3.11+ (tested on 3.13 and 3.14), Claude Desktop or another MCP client, and a Niagara 4 station with BACnet/IP export enabled. Install it with `pip install niagara-mcp` on any OS, or clone the repo to use the Windows `.bat` helpers (`setup.sh` covers Linux and macOS).
 
 ```
-Claude Desktop ──stdio──> server.py ──reads──> data\bas.db <──writes── poller.py ──BACnet/IP──> JACE
+Claude Desktop ──stdio──> niagara-mcp ──reads──> data\bas.db <──writes── niagara-mcp-poller ──BACnet/IP──> JACE
                               └──────── commands table ────────────────┘   (UDP 47808)
 ```
 
@@ -40,18 +42,47 @@ Do these in order. Each step proves one layer before the next depends on it.
 
 **2. Install**
 
-Clone or download this repo to a folder with no spaces in its path (the examples use `C:\niagara-mcp`):
+There are two ways. Pick one; the steps after this work with either.
+
+*Install with pip (any OS).* Use a virtual environment so the pinned packages stay out of your system Python:
+
+```
+python -m venv niagara-venv
+niagara-venv\Scripts\activate          (Linux / macOS: source niagara-venv/bin/activate)
+pip install niagara-mcp
+niagara-mcp-setup init
+```
+
+This gives you these commands:
+
+| Command | What it does | Same as, in a git clone |
+| --- | --- | --- |
+| `niagara-mcp` | the MCP server (stdio); Claude Desktop starts it | `python server.py` |
+| `niagara-mcp-poller` | the always-on poller | `python poller.py` / `run_poller.bat` |
+| `niagara-mcp-setup` | `init` wizard, `register` with Claude Desktop, `doctor` health check | `python niagara_setup.py` / `doctor.bat` |
+| `niagara-mcp-bacnet` | command-line BACnet tests (`whois`, `list`, `read`, `write` ...) | `python bacnet_client.py` |
+| `niagara-mcp-sim` | simulated JACE | `python sim_jace.py` / `run_sim.bat` |
+| `niagara-mcp-report` | building health report | `python report.py` |
+| `niagara-mcp-s223` | 223P ontology fetch, export and validation | `python s223.py` |
+
+`python -m niagara_mcp` also starts the server. Where the files go (config, database, logs) is described under [Where files live](#where-files-live).
+
+*Install from a git clone (Windows helpers).* Clone or download this repo to a folder with no spaces in its path (the examples use `C:\niagara-mcp`):
 
 ```
 git clone https://github.com/neilcarruthers/niagara-mcp.git C:\niagara-mcp
 ```
 
-- **Windows:** double-click `setup.bat`. It creates `.venv`, installs the pinned packages and runs the offline checks. It uses `C:\Python314\python.exe` if present; pass `-Python <path>` to `setup.ps1` to choose another.
+- **Windows:** double-click `setup.bat`. It creates `.venv`, installs the pinned packages, installs the folder as an editable package and runs the offline checks. It uses `C:\Python314\python.exe` if present; pass `-Python <path>` to `setup.ps1` to choose another.
 - **Linux / macOS:** `./setup.sh` does the same. Use `.venv/bin/python` wherever this README says `.venv\Scripts\python.exe`.
+
+The scripts in the clone's top folder (`server.py`, `poller.py`, `niagara_setup.py` ...) are small launchers for the `niagara_mcp` package, so existing Claude Desktop entries and `.bat` files keep working. `config.yaml` and `data\` stay in the clone's folder.
+
+**With pip, the commands below change like this:** wherever a step says `.venv\Scripts\python.exe niagara_setup.py ...`, run `niagara-mcp-setup ...`; `bacnet_client.py ...` is `niagara-mcp-bacnet ...`; `poller.py ...` is `niagara-mcp-poller ...`. There are no `.bat` files: run the poller in a terminal, or see step 9.
 
 **3. Configure (the wizard does this)**
 
-The first time, setup goes straight on to the wizard (`niagara_setup.py init`). It:
+The first time, setup goes straight on to the wizard (`niagara_setup.py init`; with pip, run `niagara-mcp-setup init` yourself). It:
 
 - picks this computer's address on the station network (asks if there is more than one),
 - searches the network for BACnet devices and marks the ones that look like a JACE,
@@ -59,7 +90,7 @@ The first time, setup goes straight on to the wizard (`niagara_setup.py init`). 
 - writes `config.yaml` from the example, keeping its comments, with a local device instance that no device on the network already uses,
 - offers to add the server to Claude Desktop (step 7), then runs `doctor`.
 
-A JACE on another subnet does not hear the network-wide search; type its IP address when asked. If YABE, Workbench's BACnet tools or a running poller holds UDP 47808, close it for the search or type the address. Run the wizard again any time with `.venv\Scripts\python.exe niagara_setup.py init` (it keeps a backup of the old file). To set things by hand instead, copy `config.example.yaml` to `config.yaml` and fill in the values marked `CHANGE ME`. `config.yaml` is git-ignored, so your site details stay local.
+A JACE on another subnet does not hear the network-wide search; type its IP address when asked. If YABE, Workbench's BACnet tools or a running poller holds UDP 47808, close it for the search or type the address. Run the wizard again any time with `.venv\Scripts\python.exe niagara_setup.py init` (it keeps a backup of the old file). To set things by hand instead, copy `niagara_mcp/configs/config.example.yaml` (in the clone, or inside the installed package) to `config.yaml` and fill in the values marked `CHANGE ME`. `config.yaml` is git-ignored, so your site details stay local.
 
 **Check the whole setup with `doctor.bat`** (or `niagara_setup.py doctor`). It checks Python and the packages, the config, the time zone, the poller's heartbeat, the UDP port, the route to the station, whether the station answers with the right instance, how many points it exports, whether the allowlisted and health points exist, and whether Claude Desktop (and Codex / ChatGPT desktop) has the server registered. Each problem comes with the fix. `--offline` skips the network, `--station NAME` checks one station.
 
@@ -89,6 +120,8 @@ run_poller.bat                                (keeps running in a window)
 npx @modelcontextprotocol/inspector C:\niagara-mcp\.venv\Scripts\python.exe C:\niagara-mcp\server.py
 ```
 
+With pip: `npx @modelcontextprotocol/inspector niagara-mcp` (from the activated environment).
+
 **7. Register with Claude Desktop**
 
 The wizard offers this. To do it on its own:
@@ -97,9 +130,23 @@ The wizard offers this. To do it on its own:
 .venv\Scripts\python.exe niagara_setup.py register
 ```
 
-It adds the `niagara-bacnet` entry to Claude Desktop's config (`%APPDATA%\Claude\claude_desktop_config.json`, the Microsoft Store copy, or the macOS/Linux location) with this folder's paths, keeps every other server and setting, and backs the file up first. A second run changes nothing. If the file is not valid JSON it is left alone and you are told why. `--dry-run` shows the change without making it; `--config` points the server at another config file.
+It adds the `niagara-bacnet` entry to Claude Desktop's config (`%APPDATA%\Claude\claude_desktop_config.json`, the Microsoft Store copy, or the macOS/Linux location) with this folder's paths (in a git clone) or the full path of the installed `niagara-mcp` command (with pip), keeps every other server and setting, and backs the file up first. A second run changes nothing. If the file is not valid JSON it is left alone and you are told why. `--dry-run` shows the change without making it; `--config` points the server at another config file.
 
-Quit Claude Desktop fully (system tray → Quit) and reopen it. Leave `confirm_override` and `release_override` on "ask every time". To edit the file by hand instead, use the block in `claude_desktop_config.example.json`.
+Quit Claude Desktop fully (system tray → Quit) and reopen it. Leave `confirm_override` and `release_override` on "ask every time". To edit the file by hand instead, use `claude_desktop_config.example.json` (git clone) or `claude_desktop_config.pip.example.json` (pip). The pip block is:
+
+```json
+{
+  "mcpServers": {
+    "niagara-bacnet": {
+      "command": "C:\\Users\\you\\niagara-venv\\Scripts\\niagara-mcp.exe",
+      "args": [],
+      "env": { "NIAGARA_MCP_HOME": "C:\\Users\\you\\niagara-data" }
+    }
+  }
+}
+```
+
+Use the full path to the `niagara-mcp` command inside your virtual environment (Linux / macOS: `/home/you/niagara-venv/bin/niagara-mcp`); Claude Desktop does not activate environments. The `env` block is optional: `NIAGARA_MCP_HOME` keeps the files somewhere other than the per-user default.
 
 **8. Acceptance prompts**
 
@@ -122,12 +169,24 @@ powershell -ExecutionPolicy Bypass -File install_poller_task.ps1
 
 It starts at logon with no window and restarts after a failure. Close the `run_poller.bat` window first. Laptop sleep leaves gaps in history.
 
+With pip there is no task script: run `niagara-mcp-poller` under whatever keeps processes running on your machine (Task Scheduler with the full path to `niagara-mcp-poller.exe`, a systemd unit, launchd). One poller per station, with `--station NAME`.
+
+### Where files live
+
+niagara-mcp keeps `config.yaml`, `data\` (the SQLite databases and exports), `logs\`, `reports\` and the 223P ontology in one "home" folder. It is chosen like this, first match wins:
+
+1. `NIAGARA_MCP_HOME`, if that environment variable is set.
+2. The current folder, or the git clone the code was loaded from, if it already has a `config.yaml` or a `data\` folder. This is why a git clone keeps working exactly as before.
+3. A per-user folder: `%LOCALAPPDATA%\niagara-mcp` on Windows, `~/Library/Application Support/niagara-mcp` on macOS, `~/.local/share/niagara-mcp` on Linux.
+
+A pip install with nothing set uses the per-user folder. `niagara-mcp-setup init` writes `config.yaml` there, and `niagara-mcp-setup doctor` prints the folder in use. Relative paths inside a config file (`data/bas.db`, `logs`) are taken from the folder that holds that config file. `NIAGARA_MCP_CONFIG` still points the server and poller at a different config file. Claude Desktop starts the server from an arbitrary folder, so with pip set `NIAGARA_MCP_HOME` in its config entry if you want anything other than the per-user folder (`niagara-mcp-setup register` adds it for you when it is set in your shell).
+
 ## Try it without a JACE
 
-`run_sim.bat` starts a simulated JACE (one AHU, two VAVs, a boiler and pump, health AVs and the test points). `run_poller_sim.bat` polls it into a separate database, `data\sim.db`. To point Claude Desktop at the simulator, add this to the server entry in the Claude config:
+`run_sim.bat` starts a simulated JACE (one AHU, two VAVs, a boiler and pump, health AVs and the test points). `run_poller_sim.bat` polls it into a separate database, `data\sim.db`. With pip, run `niagara-mcp-sim` in one terminal and `NIAGARA_MCP_CONFIG=config.sim.yaml niagara-mcp-poller` in another (PowerShell: `$env:NIAGARA_MCP_CONFIG="config.sim.yaml"`); `config.sim.yaml` on its own means the copy shipped in the package. To point Claude Desktop at the simulator, add this to the server entry in the Claude config:
 
 ```json
-"env": { "NIAGARA_MCP_CONFIG": "C:\\niagara-mcp\\config.sim.yaml" }
+"env": { "NIAGARA_MCP_CONFIG": "config.sim.yaml" }
 ```
 
 `.venv\Scripts\python.exe tests\e2e_sim.py` runs the whole acceptance list against the simulator through a real MCP client (84 checks, about two and a half minutes).
@@ -175,7 +234,7 @@ The safety model does not depend on the client. The allowlist, priority floor, o
 
 ## Vendor bolt-ons
 
-Optional modules in `vendors/` that know one manufacturer's controllers:
+Optional modules in `niagara_mcp/vendors/` that know one manufacturer's controllers:
 
 | Bolt-on | Covers |
 |---|---|
@@ -203,7 +262,7 @@ A bolt-on turns on by itself when the station's controller is recognised by its 
 
 Every vendor fact is marked VERIFIED (vendor document, PICS, BTL listing or the ASHRAE vendor ID list), LIKELY (credible secondary source) or UNVERIFIED, and Claude is told to say so. Which vendor ID a device actually reports is often not published, so detection also uses the vendor-name and model strings. The bolt-ons have been tested against a simulator playing each vendor, not against the vendors' hardware; anything odd is more likely the bolt-on than the controller.
 
-A new vendor is one file: subclass `VendorProfile` in `vendors/<id>.py` (set `PROFILE`), and add `vendors/guides/<id>.md`.
+A new vendor is one file: subclass `VendorProfile` in `niagara_mcp/vendors/<id>.py` (set `PROFILE`), and add `niagara_mcp/vendors/guides/<id>.md`.
 
 ## Field checks
 
@@ -221,7 +280,7 @@ Tools any station gets, built from what techs repeat on every job:
 
 ## Several stations, and controllers that are not JACEs
 
-One config file can list several stations under `stations:` (see the end of `config.example.yaml`). Each station gets:
+One config file can list several stations under `stations:` (see the end of `niagara_mcp/configs/config.example.yaml`). Each station gets:
 
 - its own poller
 - its own database (`data\<station>.db`)
@@ -293,10 +352,10 @@ Thresholds are under `fdd` in `config.yaml`. The rules go by the point tags, so 
 - **Points:** each becomes a sensor-observed or actuatable property, with a QUDT quantity kind and unit, and a `BACnetExternalReference` (device, object id, name, priority for writing).
 - **Connections:** approved `feeds` relations from drawings become ducts and pipes.
 
-Validating against the 223P ontology takes a few minutes. Run it from the command line; the ontology is downloaded on first use:
+Validating against the 223P ontology takes a few minutes. Run it from the command line; the ontology is downloaded on first use, into the `ontology` folder of the home folder (set `NIAGARA_MCP_223P_ONTOLOGY` to use a file somewhere else):
 
 ```
-.venv\Scripts\python.exe s223.py validate data\exports\<file>_s223_<date>.ttl
+.venv\Scripts\python.exe s223.py validate data\exports\<file>_s223_<date>.ttl     (with pip: niagara-mcp-s223 validate ...)
 ```
 
 The simulator's export validates with zero violations. 223P is still a proposed standard, so the ontology may change before it is published.
@@ -375,7 +434,7 @@ The building report includes an energy section.
 - tagging coverage
 - commissioning results
 
-To get it every week without asking, run `install_report_task.ps1` (Mondays at 07:00 by default). It writes `reports\<station>\<date>.md` for every station. `python report.py --all` does the same by hand.
+To get it every week without asking, run `install_report_task.ps1` (Mondays at 07:00 by default). It writes `reports\<station>\<date>.md` for every station. `python report.py --all` (with pip, `niagara-mcp-report --all`) does the same by hand.
 
 ## History: two sources
 
@@ -410,7 +469,7 @@ How the copy works:
 
 - **Allowlist.** Only object names under `writes.allowlist` in `config.yaml` can be written. Analog points need `min` and `max`.
 - **Two steps.** `propose_override` writes nothing. It returns a preview and a one-time token that expires in 2 minutes. `confirm_override` needs that token.
-- **Priority 8 only.** Priorities 1 to 7 are refused in code (`MIN_WRITE_PRIORITY` in `config.py`); config cannot lower it.
+- **Priority 8 only.** Priorities 1 to 7 are refused in code (`MIN_WRITE_PRIORITY` in `niagara_mcp/config.py`); config cannot lower it.
 - **Checked twice.** The MCP server checks the request, and the poller checks allowlist, limits and priority again before it touches BACnet. A row written straight into the database is refused.
 - **Name re-check.** The allowlist is by object name, so the poller reads the object's name from the JACE immediately before writing and refuses if it has changed since discovery.
 - **Commandable points only.** A point with no priority array is refused, because an override on it could not be released.
@@ -455,13 +514,31 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 
 ## Files
 
+Top folder:
+
+| File | What it is |
+| --- | --- |
+| `niagara_mcp/` | The Python package (below). This is what `pip install niagara-mcp` installs. |
+| `server.py`, `poller.py`, `niagara_setup.py`, `sim_jace.py`, `report.py`, `bacnet_client.py`, `s223.py` | Small launchers so `python server.py` and the `.bat` files keep working in a git clone. Each just calls the same function as the matching `niagara-mcp-*` command. |
+| `pyproject.toml`, `requirements.txt` | Package metadata and the pinned dependencies (`requirements.txt` is the same list, for the `.bat` / `setup.sh` install). |
+| `server.json`, `.github/workflows/` | MCP Registry entry; CI (tests, build and install check) and the release workflow that publishes to PyPI and the registry. |
+| `setup.bat` / `setup.ps1`, `setup.sh` | One-step install for Windows, and for Linux/macOS; runs the wizard the first time. |
+| `doctor.bat`, `terminal.bat` | The health check, and a command window in this folder with the virtual environment active. |
+| `run_poller.bat`, `run_sim.bat`, `run_poller_sim.bat`, `install_poller_task.ps1`, `install_report_task.ps1` | Windows helpers: poller in a window, simulator, always-on poller task, weekly report task. |
+| `claude_desktop_config.example.json`, `claude_desktop_config.pip.example.json` | The Claude Desktop entry, for a git clone and for a pip install. |
+| `tests\` | Offline: `unit_checks.py`, `test_paths.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_energy.py`, `test_s223.py`, `test_setup_tools.py`, `test_vendors.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`, `e2e_vendors.py`. |
+
+Inside `niagara_mcp/`:
+
 | File | What it is |
 | --- | --- |
 | `server.py` | MCP server (stdio). Never talks BACnet. |
+| `__main__.py` | `python -m niagara_mcp` and the `niagara-mcp` command: starts the server. |
+| `paths.py` | Where config, data, logs and the ontology live (see [Where files live](#where-files-live)). |
 | `poller.py` | Always-on poller: discovery, polling, history, station history copy, rollups, command execution. |
 | `trendlog.py` | Station history logic: time conversion, linking a history to its point, hourly rollup. |
-| `terminal.bat` | Opens a command window in this folder with the virtual environment active. |
 | `bacnet_client.py` | BACnet/IP client, and a command line for testing the station side. |
+| `config.py`, `configs/` | Config loading and defaults; `configs/` holds `config.example.yaml`, `config.sim.yaml` and `config.multi.yaml`. |
 | `db.py` | SQLite schema and shared queries (`data\bas.db`, WAL mode). |
 | `overrides.py` | Write-safety rules used by both the server and the poller. |
 | `tagger.py`, `quality.py`, `brick.py`, `model_export.py` | Tagging rules, checks and coverage, Brick derivation, exports. |
@@ -472,14 +549,11 @@ Electrical metering is tagged with Haystack's `elec` set: `volt`, `current`, `po
 | `cx.py` | Commissioning plans, passive checks, active test runner, report. |
 | `s223.py` | ASHRAE 223P model export and validation. |
 | `energy.py` | Meter discovery and energy summaries. |
-| `report.py`, `install_report_task.ps1` | Building health report, and its weekly scheduled task. |
-| `sim_jace.py`, `config.sim.yaml`, `config.multi.yaml` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller) and configs for one and two stations. |
-| `tests\` | Offline: `unit_checks.py`, `test_stations_schedules.py`, `test_fdd.py`, `test_cx.py`, `test_energy.py`, `test_s223.py`, `test_setup_tools.py`, `test_vendors.py`. Simulator, through a real MCP client: `e2e_sim.py`, `e2e_features.py`. |
-| `setup.bat` / `setup.ps1`, `setup.sh` | One-step install for Windows, and for Linux/macOS; runs the wizard the first time. |
+| `report.py` | Building health report. |
+| `sim_jace.py` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller). |
 | `vendors/` | Vendor bolt-ons (one module per vendor, e.g. `honeywell.py`, `jci.py`, `trane.py`), their field guides (`guides/`), points-list importers and the framework (`base.py`). |
 | `fieldtools.py`, `vendor_common.py` | Override sweep, network scan analysis, clock check, alarm audit, exports and snapshots; vendor-neutral checks. |
-| `niagara_setup.py`, `doctor.bat` | Setup wizard (`init`), AI-client registration (`register`) and the health check (`doctor`). |
-| `run_poller.bat`, `run_sim.bat`, `run_poller_sim.bat`, `install_poller_task.ps1` | Windows helpers: poller in a window, simulator, always-on scheduled task. |
+| `niagara_setup.py` | Setup wizard (`init`), AI-client registration (`register`) and the health check (`doctor`). |
 
 ## Troubleshooting
 

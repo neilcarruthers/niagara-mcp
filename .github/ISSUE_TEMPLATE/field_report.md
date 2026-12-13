@@ -10,6 +10,6 @@ labels: field-report
 
 **Device object properties** (vendor ID, vendor name, model name, firmware revision, application software version)
 
-**Which guide claim this confirms or corrects** (file in `vendors/guides/` and the line)
+**Which guide claim this confirms or corrects** (file in `niagara_mcp/vendors/guides/` and the line)
 
 Remove IP addresses, device names and anything that identifies the site.
