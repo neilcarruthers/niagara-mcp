@@ -39,14 +39,14 @@ O3_RE = r"\bO3\b(?!-DIN)"  # O3 room sensor product line (hubs are caught first 
 # (Firmware Upgrade Guide example 1.6.13), so the O3 1.6 rule would misfire on it.
 O3_FW_RE = r"\bO3\b(?![- ]?(DIN|HUB))"
 # BTL-30076 model strings: eZV-440, eZVP-440, eZ-440R4-230, eZP-440R4-230, eZFC-424R4-24, eZFCP-424R4-24
-EZ_RE = r"\beZ(V|FC)?P?-\d{3}"
-EZ_PROG_RE = r"\beZ(V|FC)?P-\d{3}"  # the programmable ("P") models: the only ones with PG objects
+EZ_RE = r"\beZ(V|FC)?P?[-_]\d{3}"
+EZ_PROG_RE = r"\beZ(V|FC)?P[-_]\d{3}"  # the programmable ("P") models: the only ones with PG objects
 O3_SRC = ("Delta O3 KB Software/Firmware Compatibility; version taken from Application_Software_Version, which is "
           "inferred from the O3 Edge BACnet guide, not confirmed on a device")
 V4_SRC = "Delta KBA3334; version taken from Application_Software_Version, inferred, not confirmed on a device"
 EZ_UNCONF = (". Unconfirmed: which Device property holds the eZ version (Firmware_Revision is read here) and whether "
              "it reads as 2.x or as the listing string 3.40-eZ2.1")
-V4_RE = r"\beB(CON|MGR)-2\b|\bO3-DIN-(CPU|SRC)\b|\b(DC)?Red5\b"
+V4_RE = r"\beB(CON|MGR)[-_]2\b|\bO3[-_]DIN[-_](CPU|SRC)\b|\b(DC)?Red5\b"
 EZ_QUIRKS = {
     "factory_objects": "800-899 belong to the factory algorithm. Programmable (P) models: a program must rewrite them "
                        "more often than every 5 s or the algorithm retakes control (eZ guides). What happens to a "
@@ -70,7 +70,7 @@ class Delta(VendorProfile):
     model_vendor_ids = (36, 402)  # 402 = Delta Controls Integration Products (which products is unknown)
     vendor_name_re = r"\bdelta\s*controls\b"
     product_lines = (
-        ProductLine("o3hub", "O3 Sensor Hub (O3-HUB, O3-HUB-2xP, O3-HUB-En868/En902; Sensor Hub 2)", r"\bO3-HUB",
+        ProductLine("o3hub", "O3 Sensor Hub (O3-HUB, O3-HUB-2xP, O3-HUB-En868/En902; Sensor Hub 2)", r"\bO3[-_]HUB",
                     role="sensor",
                     notes="Hub 1 (O3-HUB) is not a BACnet device of its own: it sits on the O3BUS (CAN) of a "
                           "controller's NET3 port and its objects appear in that controller, numbered 30s0nn, "
@@ -80,7 +80,7 @@ class Delta(VendorProfile):
                           "set up with the O3 Setup app and runs its own 1.x firmware line, so the O3 firmware "
                           "table does not apply to it.",
                     status="VERIFIED", name_hints=O3HUB_HINTS),
-        ProductLine("o3din", "O3-DIN-CPU / O3-DIN-SRC (V4 platform)", r"\bO3-DIN-(CPU|SRC)\b",
+        ProductLine("o3din", "O3-DIN-CPU / O3-DIN-SRC (V4 platform)", r"\bO3[-_]DIN[-_](CPU|SRC)\b",
                     notes="V4 platform, firmware 4.14 under BTL-31099 (B-BC + B-GW, rev 18, BACnet/SC). O3/O3-DIN-CPU "
                           "4.4.1 PICS: B-BC, routes 2 Ethernet + 1 B/IP + 3 MS/TP networks, segmentation window 1.",
                     status="VERIFIED", quirks={"segmentation": "Tx and Rx, window size 1 (4.4.1 PICS)"}),
@@ -99,7 +99,7 @@ class Delta(VendorProfile):
                     notes="4.1 PICS: B-BC + B-GW, MS/TP master 9600-115200, segmentation window 1. eBMGR routes 1 Eth "
                           "+ 2 B/IP + 2 MS/TP, eBCON 1 Eth + 1 B/IP + 1 MS/TP. eBCON-2/eBMGR-2 are V4 platform.",
                     status="VERIFIED", quirks={"segmentation": "Tx and Rx, window size 1 (4.1 PICS)"}),
-        ProductLine("ezv", "enteliZONE eZV / eZVP (VAV: eZV-440 configurable, eZVP-440 programmable)", r"\beZVP?-\d{3}",
+        ProductLine("ezv", "enteliZONE eZV / eZVP (VAV: eZV-440 configurable, eZVP-440 programmable)", r"\beZVP?[-_]\d{3}|\beZ[-_]V\d{3}",  # "eZ-V304AF": older eZ VAV naming (2011 plugfest capture)
                     notes="BTL-30076: B-ASC, firmware 3.40-eZ2.1, rev 12, no COV-A. Factory VAV application in "
                           "objects 800-899. On the programmable eZVP a program may override them but must rewrite "
                           "them more often than every 5 s or the factory algorithm takes them back; the configurable "
@@ -115,36 +115,39 @@ class Delta(VendorProfile):
                           "Loader 3.40 R4 and 3 Flash credits). Fan-coil network write points Delta documents: BV4 "
                           "remote occupancy, BV2 2-pipe media changeover.",
                     status="VERIFIED", quirks=EZ_QUIRKS),
-        ProductLine("ezntw", "enteliZONE eZNTW wireless gateway (eZNTW-E868 / -E902 variants)", r"\beZNTW-E", role="gateway",
+        ProductLine("ezntw", "enteliZONE eZNTW wireless gateway (eZNTW-E868 / -E902 variants)", r"\beZNTW[-_]E", role="gateway",
                     notes="BTL-30357: B-ASC and B-GW, firmware eZONE V3.40-eZ3.1, rev 12. Model form eZNTW-En, n = 868 "
                           "or 902, optional C / HM / CHM suffix. No application guide read: object names, addressing "
                           "and the eZ 800-899 rule are not confirmed for it.", status="VERIFIED"),
-        ProductLine("eznt", "enteliZONE eZNT (eZNT-T100 / -T304 / -T331)", r"\beZNT-T", role="thermostat",
+        ProductLine("eznt", "enteliZONE eZNT (eZNT-T100 / -T304 / -T331)", r"\beZNT[-_]T", role="thermostat",
                     notes="BTL-30357: B-ASC, firmware eZONE V3.40-eZ3.1, rev 12. Model form eZNT-Tn, n = 100, 304 or "
                           "331, optional C / HM / CHM suffix. No application guide read: object names, addressing and "
                           "the eZ 800-899 rule are not confirmed for it.", status="VERIFIED"),
+        # Model_Name separators: 2011-era firmware reported "DSC-1616E" (plugfest capture); internet-scan banners
+        # (Shodan product facet, Dec 2026) show current controllers as "DSC_1616E", "DSC_633E", "DSC_R2424E", so every
+        # Delta pattern accepts "-" or "_".
         ProductLine("dsc", "V3 DSC / DAC controllers (DSC-1616, DSC-R1616E, DSC-T305, DAC-1146/1180, DAC-T305)",
-                    r"\bD[AS]C-?[RT]?\d{3,4}",
+                    r"\bD[AS]C[-_]?[RT]?\d{3,4}",
                     notes="V3 legacy, firmware 3.40, rev 6: DSC is B-BC (BTL-23809), DAC is B-AAC (BTL-30080). DNA "
                           "(Derived Network Addressing) jumper ON by default; NET2 MS/TP default 76800, "
                           "max 99 controllers per trunk. Programmed in GCL+ (ORCAview or enteliWEB).",
                     status="VERIFIED", model_status="VERIFIED"),
         ProductLine("dvc", "V3 DVC / DFC controllers (DVC-V322, DVC-V304, DFC-304R3-240, DFC-322R3-240)",
-                    r"\bD(VC-?V|FC-?)\d{3}",
+                    r"\bD(VC[-_]?V|FC[-_]?)\d{3}",
                     notes="BTL-30080: B-AAC, firmware 3.40, rev 6, COV-A/B. No application guide read, so no point "
                           "names or checks beyond the general Delta ones.", status="VERIFIED"),
-        ProductLine("dlc", "V3 DLC lighting controllers (DLC-G1212, DLC-P*)", r"\bDLC-?[GP]",
+        ProductLine("dlc", "V3 DLC lighting controllers (DLC-G1212, DLC-P*)", r"\bDLC[-_]?[GP]",
                     notes="DLC-G1212 is B-AAC under BTL-30080; DLC-P models are B-BC under BTL-23809 (firmware 3.40, "
                           "rev 6). No application guide read.", status="VERIFIED"),
-        ProductLine("asm", "ASM-24E access module", r"\bASM-24",
+        ProductLine("asm", "ASM-24E access module", r"\bASM[-_]24",
                     notes="B-BC under BTL-23809 (firmware 3.40, rev 6). Access control: no guide read, no checks.",
                     status="VERIFIED"),
-        ProductLine("dsm_rtr", "DSM-RTR router", r"\bDSM-RTR\b", role="gateway",
+        ProductLine("dsm_rtr", "DSM-RTR router", r"\bDSM[-_]RTR\b", role="gateway",
                     notes="Router address = DIP switch value + 100.", status="VERIFIED"),
-        ProductLine("bacstat", "BACstat DNT thermostat (e.g. DNT-T305)", r"\bDNT-", role="thermostat",
+        ProductLine("bacstat", "BACstat DNT thermostat (e.g. DNT-T305)", r"\bDNT[-_]", role="thermostat",
                     notes="MS/TP default 76.8k; BACstat DNA addressing limited to instance 4194199. DNA conflict (C04) "
                           "and MAC conflict (C05) show in its System Stats / System Log.", status="VERIFIED", model_status="VERIFIED"),
-        ProductLine("dns", "DNS network sensor (e.g. DNS-14)", r"\bDNS-\d{2}\b", role="sensor",
+        ProductLine("dns", "DNS network sensor (e.g. DNS-14)", r"\bDNS[-_]\d{2}\b", role="sensor",
                     notes="DNS-14: baud AV30 (76800 default), PIN AV31 (default 1011); LINKnet AI instance = LINKnet "
                           "address x 100 + 1.", status="VERIFIED"),
         ProductLine("enteliweb", "enteliWEB front end", r"\benteliWEB\b", role="supervisor",
@@ -223,20 +226,20 @@ class Delta(VendorProfile):
                    source=O3_SRC),
         # eZ firmware gates (eZV-440 Application Guide Ed. 2.6) [facts VERIFIED; property and version format unconfirmed]
         CompatRule("ezv_ev_messages", "eZV-440 / eZVP-440 firmware before 2.1 has no custom EV alarm messages" + EZ_UNCONF,
-                   model_re=r"\beZVP?-440", field="firmware", max_version="2.1", level="info", status="UNVERIFIED",
+                   model_re=r"\beZVP?[-_]440", field="firmware", max_version="2.1", level="info", status="UNVERIFIED",
                    source="eZV-440 Application Guide"),
         CompatRule("ez_enocean", "eZ firmware before 2.2 has no enOcean GWT/GW objects" + EZ_UNCONF, model_re=EZ_RE,
                    field="firmware", max_version="2.2", level="info", status="UNVERIFIED",
                    source="eZV-440 Application Guide"),
         CompatRule("ez440_av97", "eZ-440R4-230 / eZP-440R4-230 firmware before 2.1 cannot take an address written to "
-                   "AV97" + EZ_UNCONF, model_re=r"\beZP?-440R4-230", field="firmware", max_version="2.1",
+                   "AV97" + EZ_UNCONF, model_re=r"\beZP?[-_]440R4[-_]230", field="firmware", max_version="2.1",
                    level="info", status="UNVERIFIED", source="eZV-440 Application Guide"),
         CompatRule("ezfc_av97", "eZFC-424R4-24 / eZFCP-424R4-24 firmware before 2.2 cannot take an address written to "
-                   "AV97" + EZ_UNCONF, model_re=r"\beZFCP?-424R4-24", field="firmware", max_version="2.2",
+                   "AV97" + EZ_UNCONF, model_re=r"\beZFCP?[-_]424R4[-_]24", field="firmware", max_version="2.2",
                    level="info", status="UNVERIFIED", source="eZV-440 Application Guide"),
         # V3 -> V4 database upgrade target firmware (KBA3334) [facts VERIFIED; property INFERRED as for the O3]
         CompatRule("v4_upgrade_ebus2", "enteliBUS-2 firmware before 4.15 cannot be the target of a V3 -> V4 database "
-                   "upgrade (also needs enteliWEB 4.25+)", model_re=r"\beB(CON|MGR)-2\b", field="software",
+                   "upgrade (also needs enteliWEB 4.25+)", model_re=r"\beB(CON|MGR)[-_]2\b", field="software",
                    max_version="4.15", level="info", status="LIKELY", source=V4_SRC),
         CompatRule("v4_upgrade_red5", "Red5 firmware before 4.14.2 cannot be the target of a V3 -> V4 database upgrade "
                    "(also needs enteliWEB 4.25+); 4.14.2+ also has default AIC/AOC/MIC scale ranges built in",

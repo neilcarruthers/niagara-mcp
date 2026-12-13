@@ -8,7 +8,7 @@ Not covered by the bolt-on (on the iSMA portal, no model matching or point lists
 
 ## Identify it on the network
 
-- BACnet vendor ID **826**, listed as `iSMA CONTROLLI S.p.a.` [VERIFIED 4]. It was GC5's ID, renamed; there is no separate GC5 entry [VERIFIED 4, 10].
+- BACnet vendor ID **826**, listed as `iSMA CONTROLLI S.p.a.` [VERIFIED 4]. Internet-scan banners show `iSMA-B-8I-IP` as a Model_Name [VERIFIED 59, internet-scan banners]: an I/O module reports its catalogue name, `-IP` suffix included. It was GC5's ID, renamed; there is no separate GC5 entry [VERIFIED 4, 10].
 - Do not match on Sauter (80) or IMI Hydronic (926); those are different vendor IDs [VERIFIED 4].
 - nano EDGE ENGINE (RAC18-IP etc.) reports vendor id **826** [VERIFIED 44].
 - MAC36NL/PRO may report Tridium's (or another) vendor ID instead of 826 because they run a Niagara station. Still not confirmed; identify by `model-name` and `application-software-version` (Niagara build, e.g. 4.12.2.16) [UNVERIFIED].
@@ -28,7 +28,7 @@ Not covered by the bolt-on (on the iSMA portal, no model matching or point lists
 
 **Default device instances**
 - MINI/MIX: `826 * 1000 + MAC` in MS/TP master mode [VERIFIED 10, 14]. Default **826001**; the manual's default table is for IP modules (MAC 1) [VERIFIED 10].
-- Slave mode: the manual prints `Device ID = Vendor ID * 1000 + MAC + 128` and says the slave MAC is 128 plus the switch value [VERIFIED 10 for the text]. Two readings, **not settled without a live slave** [UNVERIFIED]: (A) the 128 is added on top of the on-wire MAC (switches 41 -> wire MAC 41, instance 826169); (B) the on-wire MAC already includes the 128 (switches 41 -> wire MAC 169, instance 826169), so instance minus 826000 equals the wire MAC for masters and slaves alike. The PICS line "slave mode at MAC > 127" [50] leans towards B. The bolt-on's network check still allows reading A and its finding is marked UNVERIFIED.
+- Slave mode: the manual prints `Device ID = Vendor ID * 1000 + MAC + 128 (only in BACnet SLAVE)` and says the slave MAC is 128 plus the switch value, range 128-227 ("will set the MAC module to 139 (128+11)"); worked example, switches 41: master 826041, slave 826169 [VERIFIED 10, documented, not seen on the wire]. With the MAC written as 128 + switch, the instance is 826000 + that MAC, so slave instances run 826128-826227. What the manual does not say is whether the MS/TP address on the wire is that 128+ MAC or the bare switch value, so the instance formula is settled by the manual and the wire address is not. Two readings of the wire address, **not settled without a live slave** [UNVERIFIED]: (A) the 128 is added on top of the on-wire MAC (switches 41 -> wire MAC 41, instance 826169); (B) the on-wire MAC already includes the 128 (switches 41 -> wire MAC 169, instance 826169), so instance minus 826000 equals the wire MAC for masters and slaves alike. The PICS line "slave mode at MAC > 127" [50] leans towards B. The bolt-on's network check still allows reading A and its finding is marked UNVERIFIED.
 - Once a Device ID is written, the rotary switches stop changing it; only "restore default settings" brings back MAC-based IDs [VERIFIED 10].
 - FCU: 826 + three-digit MAC (MAC 83 -> 826083). Auto-binding derives slave IDs from the master (master 826101 -> slaves 826001..826005) [VERIFIED 15].
 - nEE: Device Id defaults to a value based on the serial number [VERIFIED 44].
@@ -409,3 +409,4 @@ General rule: object names on iSMA devices are positional or app-defined, never 
 56. iSMA CONTROLLI documentation portal - https://icdocs.ismacontrolli.com/
 57. AJ Bell news, IMI completes acquisition of iSMA CONTROLLI (1 Dec 2026) - https://www.ajbell.co.uk/news/articles/brief-imi-completes-acquisition-italy-based-isma-controlli
 58. Tridium Niagara BACnet guide, docBacnet (Cochrane copy; partial read) - https://www.cochranesupply.com/media/assets/product/documents/Tridium/docBacnet.pdf
+59. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)

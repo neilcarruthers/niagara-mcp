@@ -86,7 +86,9 @@ UC600_TREND_SCOPE = ("Trane KB 44433560370957 describes a UC600 running a KCC pr
                      "TU trends) behind a JCI front end; it gives no firmware limit and does not say every UC600 is "
                      "affected, and the UC600 integration guide BAS-SVP18E is silent, so for other UC600s this is a "
                      "precaution")
-SUPERVISOR_RE = r"tracer\s*sc(\+|\b)|\bconcierge\b|\bensemble\b"
+# "TES Workstation" is what a Tracer Ensemble reported as Model_Name (HVAC-Network-Scanner field report, 2026-04-20;
+# it also refused ReadPropertyMultiple, which the client's RPM fallback handles).
+SUPERVISOR_RE = r"tracer\s*sc(\+|\b)|\bconcierge\b|\bensemble\b|\bTES\s+Workstation\b"
 BCU_RE = r"tracer\s+building\s+control\s+unit|\bBMT[SWX]\b"
 # Which Device property carries the SC+ (Synchrony) version is not published, so each SC+ rule exists twice
 SC_VERSION_NOTE = ("; the rule is from Trane's release notes and reads Application_Software_Version (where a legacy Tracer "

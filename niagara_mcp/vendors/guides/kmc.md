@@ -9,6 +9,7 @@ Not covered by this bolt-on (round 4): BAC-120063CW-ZEC zone equipment controlle
 
 - BACnet vendor ID **28 = "KMC Controls, Inc."** [VERIFIED 1]
 - No proprietary object types or properties are listed in the Conquest or FlexStat PICS [VERIFIED 2,4], but KMC does use proprietary properties (KMC Connect can trend "proprietary property IDs"; Converge uses them) [VERIFIED 6,23]. Not documented: the property numbers.
+- Internet-scan banners show a KMC router reporting Model_Name `BAC-5051E` [VERIFIED 47, internet-scan banners], so the router's catalogue name is what the Device object sends. No Conquest or FlexStat string was in the facet.
 - Max APDU is not stated in the readable PICS or in any KMC BTL listing read; read Max_APDU_Length_Accepted from the Device object [VERIFIED 2,4,26,27,38,39]. MS/TP devices are capped at 480 octets by the BACnet standard [UNVERIFIED: general BACnet rule, not from KMC documents].
 - Firmware is in **Firmware_Revision**, with an R prefix: R1.1.0.0 on the Conquest Gen5 PICS, R2.1.0.0 on the FlexStat PICS, R1.0.0.0 on the Conquest II (Gen6) BTL listing. Application_Software_Version is "0.1" on Conquest and "N/A" on FlexStat [VERIFIED 2,4,38]. Gen6 numbering restarts below Gen5, and old FlexStat programs quote other prefixes (E1.3.0.2), so compare numbers within one family only.
 
@@ -403,3 +404,4 @@ Not covered by this bolt-on (round 4): BAC-120063CW-ZEC zone equipment controlle
 44. KMC BAC-93x1A datasheet S92503508D: https://www.kmccontrols.com/wp-content/uploads/kmc_documents/DS_BAC-93x1A_S92503508D.pdf
 45. KMC application note AN0404A Rev B (planning BACnet networks): https://www.KMCcontrols.com/wp-content/uploads/kmc_documents/AN0404A_RevB.pdf
 46. KMC SimplyVAV BAC-8000 datasheet 91503504L (2025; family still current, COV not mentioned): https://kmccontrols.com/wp-content/uploads/kmc_documents/DS_BAC-8000-91503504L_2025.pdf
+47. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)

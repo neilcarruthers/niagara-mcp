@@ -1,9 +1,19 @@
 # Changelog
 
+## Unreleased
+
+- **Niagara 4 identity from real stations:** internet-scan banners show N4 stations report Model_Name `Niagara4 Station`
+  (no space), Vendor_Name `Tridium`, firmware the dotted build and software `Tridium <build>`; the simulator profile now
+  matches. Phoenix's PICS shows the ILC 2050 BI reports Vendor Name `Tridium` (it is a Niagara station), noted in the guide.
+- **Delta models with an underscore are recognised.** Current DSC controllers report `DSC_1616E`, `DSC_633E` and so on (internet-scan banners); the 2011 capture had a hyphen. Every Delta model pattern now accepts `-` or `_`.
+- **Siemens APOGEE panels and Trane Tracer Ensemble are detected by what they report.** An APOGEE PXC reports Model_Name `Siemens BACnet Field Panel` (banners and one third-party field report), not only the manuals' `Siemens BACnet EMEC`. A Tracer Ensemble reports `TES Workstation` (field report; it refuses ReadPropertyMultiple, which the client already falls back from).
+- **Simulator Niagara model name is `Niagara4 Station`** (no space), as Niagara 4 stations report it in internet-scan banners; the README's station-identity paragraph now gives the N4 strings.
+- **Vendor guides updated from internet-scan banners and a third-party field report.** New Model_Name strings for Delta, Reliable, Siemens, Trane, Distech, ALC/Carrier, KMC, iSMA, Schneider and JCI, tagged by evidence tier; documented-only items (iSMA slave-mode instance formula, Carrier vendor 16 and `16101xx`, JCI CCT help vendor 5, Honeywell Optimizer factory reset) are marked as documented, not seen on the wire. The README's open-items list drops what these settle.
+
 ## 1.7.1 (2026-12-13)
 
 - **Niagara profile for the simulator, and an end-to-end test for it.** `sim_jace.py --niagara` serves a Niagara 4 export:
-  vendor 36 / `Tridium` / `Niagara 4 Station` / firmware `4.14.0.162`, Max APDU 480, segmentation both ways; a commandable
+  vendor 36 / `Tridium` / `Niagara4 Station` / firmware `4.14.0.162`, Max APDU 480, segmentation both ways; a commandable
   Multi-State Value and a Multi-State Input (states 1..N with State_Text); a commandable AV whose descriptor lists only
   priority 10 under BACnet Writable, so a priority-8 write gets `WRITE_ACCESS_DENIED`; slot-path object names with a meter's
   energy and frequency exported as no-units. `--niagara-no-export` is the same station with the BACnet licence's export

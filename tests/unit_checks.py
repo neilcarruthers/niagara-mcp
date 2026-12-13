@@ -633,5 +633,32 @@ check(overrides.coerce_value({**_ms, "extra": "{}"}, 7, {}) == 7.0, "with no Sta
 check(overrides.state_name(_ms, 3) == "Comfort" and overrides.state_name(_ms, 9) is None and overrides.state_name(P, 3) is None,
       "state_name maps a state number to its text")
 
+# ---- Model_Name strings from internet-scan banners (Shodan product facet, Dec 2026) ----
+print("\nModel names seen in internet-scan banners")
+for _vid, _m, _vend, _line in [(8, "DSC_1616E", "delta", "dsc"), (8, "DSC_R2424E", "delta", "dsc"), (8, "eBMGR-TCH", "delta", "entelibus"),
+                               (8, "eZ-V304AF", "delta", "ezv"), (35, "MACH-ProWebCom", "reliable", "proweb"),
+                               (7, "PXC4.E16", "siemens", "pxc_new"), (7, "PXC100-E.D / HW=V3.00", "siemens", "desigo_px"),
+                               (7, "Siemens BACnet Field Panel", "siemens", "apogee_pxc"), (2, "TES Workstation", "trane", "sc"),
+                               (364, "ECY-S1000 Rev 1.0A", "distech", "eclypse"), (24, "LGR25", "alc", "me_lgr"),
+                               (28, "BAC-5051E", "kmc", "router"), (826, "iSMA-B-8I-IP", "isma", "io"), (10, "AS-P", "schneider", "as"),
+                               (5, "MS-NAE5510-3", "jci", "metasys_engine")]:
+    _h = _vendors.detect({"vendor_id": _vid, "model": _m})
+    check(bool(_h) and _h[0]["id"] == _vend and _h[0]["line"] is not None and _h[0]["line"].key == _line,
+          f"{_m!r} -> {_vend}/{_line}", str(_h[:1]))
+
+# ---- Niagara station identity as public scan banners show it (Shodan BACnet banners, N4 4.3 to 4.14; AX; OEM) ----
+print("\nNiagara identity strings seen on real stations")
+import os as _os  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+# server.py loads a config when imported; give it the shipped simulator one if none is set
+_os.environ.setdefault("NIAGARA_MCP_CONFIG", str(_Path(__file__).resolve().parents[1] / "niagara_mcp" / "configs" / "config.sim.yaml"))
+from niagara_mcp.server import _niagara_version as _nv  # noqa: E402
+for _fw, _sw, _want in [("4.14.0.162", "Tridium 4.14.0.162", (4, 14)), ("4.3.58.22.5", "Tridium 4.3.58.18", (4, 3)),
+                        ("4.4.92.2", "Distech Controls 4.6.18213.1", (4, 4)),
+                        ("3.8.208", "1.5.20170510.1 - BACnet: Tridium 3.8.41.32", (3, 8)),
+                        ("3.8.111", "Tridium 3.8.111", (3, 8))]:
+    _r = _nv({"firmware": _fw, "software": _sw})
+    check(_r and (_r["major"], _r["minor"]) == _want, f"Niagara version from {_fw!r} / {_sw!r} -> {_want}", str(_r))
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

@@ -66,7 +66,10 @@ PXC_NEW_RE = r"\bPXC[457]\.[EM]\d"  # PXC7.E400L/M/S, PXC5.E24/E003, PXC4.E16(S)
 APOGEE_CAT_RE = r"\bPXC-?(16|24|36)\b|\bPXC\d{2}\.\d-|\bPXCM\b|\bPXC\s*(Modular|Compact)\b"  # catalogue numbers
 # Model_Name "Siemens BACnet EMEC" is what manuals 125-1984 and 125-3020 print for the Device object of an APOGEE
 # BACnet field panel (firmware 3.x) [manual-sourced, not a live read]. It does not say Modular or Compact.
-APOGEE_EMEC_RE = r"\bBACnet\s+EMEC\b"
+APOGEE_EMEC_RE = r"\bBACnet\s+EMEC\b|\bBACnet\s+Field\s+Panel\b"
+# Field report (HVAC-Network-Scanner, device_profiles.py, field-verified 2026-04-20): APOGEE PXC Compact (firmware
+# "EPXC V3.5.2") and PXC Modular ("PXME V3.5.2") on BACnet/IP both reported Model_Name "Siemens BACnet Field Panel",
+# Vendor_Name "Siemens Schweiz" or "Siemens Building Technologies". Third-party report, not our own read.
 APOGEE_PXC_RE = APOGEE_CAT_RE + "|" + APOGEE_EMEC_RE
 APOGEE_TEC_RE = r"\bP?TEC\b(?!\s*\d)"
 # UDP port named as the BACnet/IP and Ethernet P2 default in the 2018 PXC Compact owner's manual 553-104. The 2013
