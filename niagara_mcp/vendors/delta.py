@@ -189,6 +189,8 @@ class Delta(VendorProfile):
     # BACnet guide says the DEV object's "Application Version" shows the firmware [INFERRED that this label is
     # Application_Software_Version, and that the V4 controllers do the same], hence LIKELY. The eZ rules stay on
     # `firmware` (no source either way) and are UNVERIFIED until a live read.
+    # Internet-scan banners (Dec 2026) show enteliBUS doing this: eBMGR V3.40 / eBMGR-2 4.18.0.114 in software, a build
+    # (six digits, or 7.14.0.EBUS.1.259) in firmware.
     compat = (
         # O3 firmware vs minimum enteliWEB / Proviso (Delta O3 KB "Software/Firmware Compatibility") [table VERIFIED]
         CompatRule("o3_419", "O3 firmware 4.19 needs enteliWEB 4.30+ and Proviso 2.14+", model_re=O3_FW_RE,
