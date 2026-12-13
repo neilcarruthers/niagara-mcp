@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Settled from Honeywell's IRM tool modules (2.10.0.4): the Irm Bacnet Device Manager only learns devices with vendor ID 17, so Optimizer Unitary / VAV and Spyder 5 / 7 report 17. Honeywell guide adds the IRM FAQ's Fail Detect (periodic re-write needed), COV defaults and Spyder 5 addressing notes.
 - Settled from Tridium's own BACnet module (4.15.3.28 Local Device defaults): an N4 station advertises Max APDU 1476, segmented both ways (255 segments), Vendor_Identifier 36, Model_Name `Niagara4 Station`, protocol revision 14; Firmware_Revision and Application_Software_Version come from the BACnet module's version and vendor at station start.
 - Docs from the Cochrane Tech Services knowledge base: README troubleshooting rows for devices that need a periodic re-write (TC500), MS/TP trouble after Niagara 4.9 (usageTimeout, txThrottle) and QueueFullException; JCI guide explains "Write access denied" on FX input points (use a CCT Network Input); Honeywell guide gains the IRM tool / Optimizer firmware version table.
 - Honeywell bolt-on: a `ciper` product line for CIPer Model 30 (WEB-C3036...) and Model 50 (WEB-EAGLEN..., EAGLEHAWK NX hardware per its data sheet), which previously matched no line. Delta guide adds the O3 Edge PICS (window 1, Weekly_Schedule writable).
