@@ -44,6 +44,20 @@ Not covered by this bolt-on: TC500A thermostat (integration guide [50], only par
 ### IRM platform
 - BTL "IRM N4" (BTL-30468, Honeywell GmbH): B-ASC, protocol rev 14; models CLMERL/CLMERS (MERLIN NX), CPO-RL/RS, AL-RL/RS, WEB-RL6N, WEB-RS5N. RL = large housing, RS = small [VERIFIED 3].
 - The ComfortPoint Open large room controller page says B-AAC rev 1.12, so listings differ by brand/version [VERIFIED 16].
+- **IRM tool and controller firmware versions** (Cochrane Tech Services knowledge base (read Dec 2026 with Neil's login), "Honeywell Optimizer - IRM Program Version Summary", updated to July 2026) [VERIFIED as stated]. Controller firmware is a four-part dotted number:
+
+  | IRM tool | Released | Niagara | Controller firmware |
+  | --- | --- | --- | --- |
+  | 5.3.12 | Jul 2026 | 4.15u1 | Optimizer Unitary and VAV 2.1.4.6 (adds Modbus RTU I/O expansion on the Unitary, up to 8 UIO) |
+  | 5.1.24 | Dec 2025 | 4.15u1 | Optimizer Unitary 2.1.3.27, Optimizer VAV 2.1.3.28, Spyder Model 7 VAV 2.1.3.28 |
+  | 5.0.5 | Aug 2025 | 4.15u1 (in the base Optimizer Supervisor download) | Optimizer Compact VAV, the new name for Spyder 5; tool numbering simplified |
+  | 3.4.0.4 | Jun 2025 | 4.14, 4.10u8 | Optimizer VAV T1L, Unitary and Spyder 7 VAV 2.1.2.19; Spyder 5 2.0.4.25 |
+  | 3.2.0.6 | Mar 2025 | 4.14, 4.13u2/3, 4.10u8 | Optimizer VAV IP/MSTP 2.0.8.32; Spyder 5 2.0.4.25 / 2.0.3.08 (adds Debug Mode) |
+  | 2.11.0.7 | Sep 2024 | 4.13u2, 4.10u7/u8 | Unitary and VAV MSTP 2.0.8.32 (TR100 support) |
+  | 2.10.0.4 | Apr 2024 | 4.13u2, 4.10u5 | Unitary 2.0.7.58; Spyder 5 2.0.4.15 / 2.0.3.08 (TR50, Honeywell BDM) |
+
+  The article says a mismatched IRM tool and firmware causes failed downloads or learns, missing features, communication errors and "Password Mismatch", and that Honeywell will not escalate a case until they match. Which Device property carries these numbers is not stated; the IRM N4 PICS form (`2.0.x`) suggests Firmware_Revision [LIKELY]. "Optimizer Compact VAV" is a catalogue name; whether a Spyder 5 on new firmware changes its Model_Name is unknown.
+- **Devices that need a periodic re-write** (same knowledge base, "Re-Write Policy Setup", Aug 2025): the TC500 thermostat, and other controllers depending on configuration, revert a commanded setpoint, occupancy or MSV to local or default after a timeout unless the value is re-sent; Honeywell recommends a dedicated Niagara tuning policy with Max Write Time 1 minute (30 s has been used for other devices) [VERIFIED as stated]. A niagara-mcp override on a JACE point that proxies such a device needs that policy on the JACE side; see Troubleshooting in the README.
 - Optimizer Unitary service-button factory reset (31-00614-01 Rev 04-24, models UN-RS0844 and UN-RL1644): "The device instance will revert to its default of 4194302" and the device name reverts to the model name; MAC returns to Auto (0xFF), Max Master to 127, Max Info Frames to 10 [VERIFIED 5, documented]. So the factory Object_Name of an Optimizer Unitary is its model name (the sheet gives a placeholder, not the literal string), and two fresh units clash on 4194302 until each is added to a station. MS/TP units get a real instance when added to a Niagara station.
 - Factory device instance 4194302 on Unitary, VAV and Spyder Model 5; Niagara assigns a real one when the device is added to a station [VERIFIED 5][6][9]. Tool guide: "each new IRM controller has assigned the factory device ID = 4194302" [VERIFIED 52]. A device sitting at 4194302 is likely an uncommissioned IRM controller [LIKELY: other vendors may use the same value].
 - IRM Workbench device type: "Irm Bacnet Device" [VERIFIED 9].

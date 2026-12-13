@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Docs from the Cochrane Tech Services knowledge base: README troubleshooting rows for devices that need a periodic re-write (TC500), MS/TP trouble after Niagara 4.9 (usageTimeout, txThrottle) and QueueFullException; JCI guide explains "Write access denied" on FX input points (use a CCT Network Input); Honeywell guide gains the IRM tool / Optimizer firmware version table.
 - Honeywell bolt-on: a `ciper` product line for CIPer Model 30 (WEB-C3036...) and Model 50 (WEB-EAGLEN..., EAGLEHAWK NX hardware per its data sheet), which previously matched no line. Delta guide adds the O3 Edge PICS (window 1, Weekly_Schedule writable).
 - Honeywell bolt-on: product lines for the PEC BACnet IP controller (`PEC BACnet`, vendor ID 17 per its PICS) and the EBI `BACnet Direct` interface, both seen in internet-scan banners.
 - Docs: weekly-schedule writes to a Niagara station are documented (Tridium support on Niagara Community; JCI FX80 PICS marks Weekly_Schedule / Exception_Schedule writable). JCI guide adds the FX-PC PICS (LIT-12011658: Vendor Name `Johnson Controls, Inc.`, FW 6.2, window 1) and FX80 PICS (LIT-12013160) from Solution Navigator. README lists the extra Tridium Model_Names seen in banners.
