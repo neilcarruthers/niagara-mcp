@@ -10,6 +10,8 @@ Research: 2026-12 (round 4 re-check of PICS and BTL listings), see guides/honeyw
 
 from __future__ import annotations
 
+import re
+
 from .base import CheckContext, Finding, HealthPoint, ProductLine, VendorProfile
 
 # IRM-platform controllers before Niagara assigns an instance [VERIFIED: Spyder Model 5 tool guide, Unitary and
@@ -120,7 +122,9 @@ class Honeywell(VendorProfile):
         ProductLine("supervisor", "WEBs / Optimizer supervisor or Advanced Controller (Niagara)",
                     r"\bWEB-?8000\b|\bWEB-?[0-9]{3,4}\b|\boptimizer\s+(?:supervisor|advanced)|\bN-ADV-|\bWEBs\b",
                     role="supervisor", niagara=True,
-                    notes="A Niagara 4 station: BACnet behaviour follows the Niagara BACnet driver [LIKELY]. The "
+                    notes="A Niagara 4 station: BACnet behaviour follows the Niagara BACnet driver [LIKELY]. An Optimizer Advanced "
+                          "reports vendor 17 / Honeywell after its HMI is commissioned (Honeywell's setBrandInformation), "
+                          "Tridium's 36 before; Model_Name stays 'Niagara4 Station'. The "
                           "WEB-8000 PICS prints Firmware_Revision '3.8.112.1 or higher', which is not an N4 version: "
                           "do not read the station version from it. The Optimizer Advanced Controller (N-ADV) is "
                           "marked discontinued on Honeywell's site. A bare 'Optimizer' in a model name is not "
@@ -169,6 +173,17 @@ class Honeywell(VendorProfile):
         "BTL listings 30468 (IRM N4), 31122 (Unitary), 31228 (VAV), 30107-1 (ComfortPoint Open IRM); IRM N4 PICS",
         "Honeywell Unitary Controller SRB June 2024 (IRM Niagara Tools)",
     )
+
+    def match(self, info: dict) -> tuple[float, str, ProductLine | None]:
+        score, why, line = super().match(info)
+        # An Optimizer Advanced rebrands its Local Device to Honeywell / 17 when its HMI is commissioned but keeps
+        # Tridium's Model_Name; claim that name only when the vendor ID or name already says Honeywell, so a plain
+        # Tridium station (36) is not taken for a Honeywell one.
+        if line is None and score >= 0.85 and re.search(r"\bNiagara\s*4?\s*Station\b", str(info.get("model") or ""), re.I):
+            line = next((pl for pl in self.product_lines if pl.key == "supervisor"), None)
+            if line is not None:
+                why += f", model {info.get('model')!r}"
+        return score, why, line
 
     def checks(self, ctx: CheckContext) -> list[Finding]:
         out: list[Finding] = []

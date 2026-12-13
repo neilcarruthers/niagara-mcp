@@ -12,6 +12,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
+from .vendor_names import vendor_label
+
 # ASHRAE 135, clause 19.2.1.1: standard use of the 16 command priorities
 STANDARD_PRIORITIES = {
     1: "Manual life safety", 2: "Automatic life safety", 5: "Critical equipment control",
@@ -148,7 +150,7 @@ def analyze_network(devices: list[dict]) -> dict:
                                  "set'): a device answering with it has not been given its own instance."}
     if quiet:
         out["not_answering_now"] = quiet[:100]
-    vendors = Counter((d.get("vendor") or f"vendor id {d.get('vendor_id')}") for d in devices)
+    vendors = Counter(vendor_label(d.get("vendor_id"), d.get("vendor")) for d in devices)
     out["by_vendor"] = dict(vendors.most_common())
     return out
 

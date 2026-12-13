@@ -107,6 +107,14 @@ vendors:
   #   (verify_tls: false only on a trusted network; or ca_file: path to the controller's certificate.
   #    Credentials are only sent over https; allow_http: true is for a bench controller on an isolated network.)
 
+# Niagara Fox hello (fox_hello tool): before any login a station tells its licence brandId (OEM brand),
+# Niagara build, licence host ID, Java VM, OS and time zone. Off by default: it opens one extra TCP connection
+# (1911, or 4911 with TLS). It never logs in or writes.
+# fox:
+#   enabled: true
+#   port: 1911          # 4911 = Fox over TLS
+#   verify_tls: false   # stations use self-signed certificates; only the hello is read
+
 # BACnet Schedule objects in the export table are read at each discovery.
 schedules:
   enabled: true
