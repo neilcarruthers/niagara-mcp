@@ -636,7 +636,8 @@ check(overrides.state_name(_ms, 3) == "Comfort" and overrides.state_name(_ms, 9)
 # ---- Model_Name strings from internet-scan banners (Shodan product facet, Dec 2026) ----
 print("\nModel names seen in internet-scan banners")
 for _vid, _m, _vend, _line in [(8, "DSC_1616E", "delta", "dsc"), (8, "DSC_R2424E", "delta", "dsc"), (8, "eBMGR-TCH", "delta", "entelibus"),
-                               (8, "eZ-V304AF", "delta", "ezv"), (35, "MACH-ProWebCom", "reliable", "proweb"),
+                               (8, "eZ-V304AF", "delta", "ezv"), (8, "DSC1616E", "delta", "dsc"), (8, "DSC_1616E-MOD1", "delta", "dsc"),
+                               (8, "DSM_RTR-ENO", "delta", "dsm_rtr"), (8, "eBMGR-TCH-MOD1", "delta", "entelibus"), (8, "Red5-PLUS-1146", "delta", "red5"), (35, "MACH-ProWebCom", "reliable", "proweb"),
                                (7, "PXC4.E16", "siemens", "pxc_new"), (7, "PXC100-E.D / HW=V3.00", "siemens", "desigo_px"),
                                (7, "Siemens BACnet Field Panel", "siemens", "apogee_pxc"), (2, "TES Workstation", "trane", "sc"),
                                (364, "ECY-S1000 Rev 1.0A", "distech", "eclypse"), (24, "LGR25", "alc", "me_lgr"),
