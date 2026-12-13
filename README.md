@@ -594,6 +594,15 @@ The alarms, schedules, multi-station support, fault detection, commissioning, re
 
 Tested on a bench JACE (Niagara 4.14): discovery, polling, the override and release path through Claude Desktop, the allowlist refusal and the audit log.
 
+Checked against real captured BACnet traffic (`tests/test_real_apdus.py`, 39 APDUs from the public captures at kargs.net/captures, listed with capture file and frame number in `tests/fixtures/real_apdus.json`). These captures come from other vendors' devices and test tools, **not from Niagara stations**; they show that the bytes niagara-mcp reads and writes are valid BACnet as real devices send and expect it, not that a Niagara station accepts them. What was checked:
+
+- Schedules: two complete real schedule objects (23 and 10 exceptions, weekly parts, reference list) and the weekly or exception parts of three more (a yearly date, date ranges, an empty schedule) decode to the right times, values and priorities. The weekly-schedule write is byte-identical to what a real tester sent (whole 7-day array, and the same day encoding as its per-day writes), and the exception list is written back as the exact bytes read.
+- Trend logs: real ReadRange replies (status and failure records, a time change, 42 real values, status flags, first-sequence-number) decode to the right stamps, values and flags, and the by-position and by-time requests are byte-identical to real ones.
+- Writes: present-value writes on analog and binary objects at priority 8, 10 and 16, and a release (Null), are byte-identical to real WriteProperty requests; real write-access-denied and value-out-of-range errors and a SimpleACK are handled; priority arrays from real analog and binary outputs decode to the right slots.
+- Alarms: in-alarm, fault and out-of-service status flags and event-state from real replies. niagara-mcp has no AcknowledgeAlarm, GetEventInformation or event-notification code, so there is nothing of those to check.
+
+Still not checked against any real bytes: a Niagara schedule (export, weekly write or exception write), a Niagara Trend Log, a ReadRange reply with more-items set and a multi-page history read, multi-state writes, and segmented replies. The captures are also silent on whether a Niagara station fills in a date's weekday or the hundredths of a schedule time (niagara-mcp now copes with either).
+
 Not tested, because it needs your machine or station:
 
 - Anything on Windows itself: `setup.ps1`, the scheduled task, the firewall behaviour.
@@ -601,7 +610,7 @@ Not tested, because it needs your machine or station:
 - Segmented replies from a real JACE. Requests are sized to fit one 480-byte frame so that they are not needed.
 - nHaystack over HTTP, and real Workbench CSV exports. The parsers go by column shape, but your column names may still need a tweak.
 - Drawing extraction accuracy. The graph code is tested with a hand-written extract.
-- Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them. In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
+- Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them (the encoding is checked against other vendors' real traffic, above). In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
 - Controllers other than the simulator, including MS/TP devices behind a router.
 - The vendor bolt-ons against each vendor's hardware: detection strings, the ECLYPSE and PLCnext web APIs (paths are from the vendors' documentation; their JSON has not been seen), and the network-scan rules on real MS/TP trunks.
 - Things one read of a real device would settle (each is marked in its guide): whether Reliable controllers report a model name, and the model and firmware strings of current Delta products (2011-era Delta devices in a public capture do report Model_Name, with a build number in Firmware_Revision); which vendor ID Honeywell Spyder, JCI FX-PC and FX80/FX90, Carrier i-Vu / Open and Phoenix ILC controllers report; the model and vendor-name strings an APOGEE panel reports; whether a Tracer SC+ keeps its release in Application_Software_Version as a legacy Tracer SC does (seen in a public capture; on a Metasys engine it is Firmware_Revision); and the instance number of an iSMA module in slave mode.
