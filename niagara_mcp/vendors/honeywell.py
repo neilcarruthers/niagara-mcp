@@ -120,7 +120,9 @@ class Honeywell(VendorProfile):
         ProductLine("supervisor", "WEBs / Optimizer supervisor or Advanced Controller (Niagara)",
                     r"\bWEB-?8000\b|\bWEB-?[0-9]{3,4}\b|\boptimizer\s+(?:supervisor|advanced)|\bN-ADV-|\bWEBs\b",
                     role="supervisor", niagara=True,
-                    notes="A Niagara 4 station: BACnet behaviour follows the Niagara BACnet driver [LIKELY]. The "
+                    notes="A Niagara 4 station: BACnet behaviour follows the Niagara BACnet driver [LIKELY]. An Optimizer Advanced "
+                          "reports vendor 17 / Honeywell after its HMI is commissioned (Honeywell's setBrandInformation), "
+                          "Tridium's 36 before; Model_Name stays 'Niagara4 Station'. The "
                           "WEB-8000 PICS prints Firmware_Revision '3.8.112.1 or higher', which is not an N4 version: "
                           "do not read the station version from it. The Optimizer Advanced Controller (N-ADV) is "
                           "marked discontinued on Honeywell's site. A bare 'Optimizer' in a model name is not "
