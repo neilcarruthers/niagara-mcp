@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.7.1 (2026-12-13)
 
 - **Niagara profile for the simulator, and an end-to-end test for it.** `sim_jace.py --niagara` serves a Niagara 4 export:
   vendor 36 / `Tridium` / `Niagara 4 Station` / firmware `4.14.0.162`, Max APDU 480, segmentation both ways; a commandable
