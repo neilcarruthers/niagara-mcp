@@ -29,6 +29,7 @@ from mcp.types import ToolAnnotations
 
 from . import db
 from . import fieldtools
+from . import fox
 from . import overrides
 from . import quality
 from . import schedules as sched
@@ -36,6 +37,7 @@ from . import tagger
 from . import trendlog
 from . import vendors
 from .config import Config, ConfigError, load_stations
+from .vendor_names import vendor_label
 
 try:
     STATIONS: dict[str, Config] = load_stations()
@@ -2578,8 +2580,9 @@ def device_inventory() -> dict:
         raw = db.jl(row["value"]) if row else {}
         changes = [{"at": _iso(r["ts"]), "field": r["field"], "from": r["old"], "to": r["new"]}
                    for r in conn.execute("SELECT * FROM device_changes ORDER BY ts DESC LIMIT 100")]
-        models = conn.execute("SELECT COALESCE(vendor, 'vendor id ' || vendor_id) AS v, model, software, COUNT(*) AS n "
-                              "FROM network_devices GROUP BY 1, 2, 3 ORDER BY n DESC").fetchall()
+        models = conn.execute("SELECT vendor, vendor_id, model, software, COUNT(*) AS n "
+                              "FROM network_devices GROUP BY 1, 2, 3, 4 ORDER BY n DESC").fetchall()
+        fox_row = conn.execute("SELECT value FROM meta WHERE key='fox_info'").fetchone()
     for k in ("vendor_id", "max_apdu", "segmentation", "database_revision"):
         if raw.get(k) is not None:
             info[k] = raw[k]
@@ -2587,9 +2590,61 @@ def device_inventory() -> dict:
     if not changes:
         out["note"] = "No identity changes seen yet (the poller records them at each discovery)."
     if models:
-        out["network_models"] = [{"vendor": r["v"], "model": r["model"], "software": r["software"], "count": r["n"]}
-                                 for r in models][:100]
+        out["network_models"] = [{"vendor": vendor_label(r["vendor_id"], r["vendor"]), "model": r["model"],
+                                  "software": r["software"], "count": r["n"]} for r in models][:100]
+    if fox_row:
+        fi = db.jl(fox_row["value"]) or {}
+        out["fox"] = {"read_at": _iso(fi.get("ts")), **(fi.get("summary") or {})}
     return out
+
+
+def _fox_target(port: int | None) -> tuple[str, int, bool | None]:
+    host = str(CFG["bacnet"]["jace_address"]).strip()
+    if host.startswith("[") and "]" in host:  # [ipv6]:port
+        host = host[1:host.index("]")]
+    elif host.count(":") == 1:  # ipv4:bacnet_port
+        host = host.split(":", 1)[0]
+    fcfg = CFG.get("fox") or {}
+    return host, int(port or fcfg.get("port") or fox.PLAIN_PORT), fcfg.get("tls")
+
+
+@_tool(READ)
+async def fox_hello(port: int | None = None) -> dict:
+    """What the Niagara station says about itself on Fox before any login: station name, Niagara build,
+    OEM brand (licence brandId, e.g. a Honeywell WEBs or Vykon station that both report BACnet vendor 36),
+    licence host ID, Java VM, operating system and time zone. Sends one Fox hello (TCP 1911, or 4911 with TLS),
+    reads the reply and disconnects; never logs in. Off unless fox.enabled is true in config.yaml. The result is
+    kept and shown by device_inventory; a change of build, brand or host ID is recorded as an identity change.
+    """
+    fcfg = CFG.get("fox") or {}
+    if not CFG.is_niagara:
+        raise ToolError("Fox is a Niagara protocol; this station is configured as kind: bacnet.")
+    if not fcfg.get("enabled"):
+        raise ToolError("The Fox hello is off. To use it, set fox: {enabled: true} in config.yaml (port 1911, or "
+                        "port: 4911 for TLS) and restart the server. It opens one extra TCP connection to the station "
+                        "and reads only the pre-login hello.")
+    host, prt, tls = _fox_target(port)
+    try:
+        res = await asyncio.to_thread(fox.hello, host, prt, tls, float(fcfg.get("timeout_s") or 5),
+                                      bool(fcfg.get("verify_tls")))
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"No Fox hello from {host}:{prt}: {exc}. Check that Fox is enabled on the station "
+                        "(FoxService), the port (1911 plain, 4911 TLS) and any firewall between here and the JACE.") from exc
+    if "fatal" in res["fields"]:
+        raise ToolError(f"The station refused the hello: {res['fields']['fatal']}")
+    ts = db.now()
+    with closing(_conn()) as conn:
+        prev = conn.execute("SELECT value FROM meta WHERE key='fox_info'").fetchone()
+        old = (db.jl(prev["value"]) or {}).get("fields", {}) if prev else {}
+        for key in ("app.version", "brandId", "hostId", "station.name"):
+            if old.get(key) is not None and res["fields"].get(key) is not None \
+                    and str(old[key]) != str(res["fields"][key]):
+                conn.execute("INSERT INTO device_changes(ts, field, old, new) VALUES (?,?,?,?)",
+                             (ts, f"fox {key}", str(old[key]), str(res["fields"][key])))
+        conn.execute("INSERT INTO meta(key, value) VALUES ('fox_info', ?) "
+                     "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (db.jd({"ts": ts, "fields": res["fields"], "summary": res["summary"]}),))
+    return {"station": f"{host}:{prt}", "tls": res["tls"], "ms": res["ms"], **res["summary"]}
 
 
 @_tool(READ)

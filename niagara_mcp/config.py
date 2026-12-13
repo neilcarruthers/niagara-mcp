@@ -183,6 +183,10 @@ DEFAULTS: dict[str, Any] = {
     },
     # Vendor bolt-ons (niagara_mcp/vendors/): auto uses the ones whose devices answer; none; or a list of ids
     "vendors": {"enabled": "auto"},
+    # Niagara Fox hello (fox.py): before login a station tells who built it (licence brandId), its Niagara build,
+    # licence host ID, Java VM, OS and time zone. Off by default: it opens a second protocol (TCP 1911, or 4911
+    # with TLS) to the station. Nothing is logged in or written. Only for kind: niagara stations.
+    "fox": {"enabled": False, "port": 1911, "tls": None, "verify_tls": False, "timeout_s": 5},
     "tagging": {
         # Points matching these patterns are resolved as excluded, with the
         # reason given. Checked against the BACnet object name.

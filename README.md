@@ -224,7 +224,7 @@ A pip install with nothing set uses the per-user folder. `niagara-mcp-setup init
 | Commissioning | `cx_save_plan`, `cx_list_plans`, `cx_get_plan`, `cx_run_passive`, `cx_propose_test`, `cx_confirm_test`, `cx_report` |
 | Energy | `energy_summary` |
 | Reports | `building_report` |
-| Field checks | `override_sweep`, `network_scan`, `device_inventory`, `check_clock`, `alarm_audit`, `snapshot_settings`, `compare_settings` |
+| Field checks | `override_sweep`, `network_scan`, `device_inventory`, `fox_hello` (Niagara only, off by default), `check_clock`, `alarm_audit`, `snapshot_settings`, `compare_settings` |
 | Points lists | `export_points_list` (CSV, Excel, EDE), `import_points_list`, `compare_points_list` |
 | Vendor bolt-ons | `vendor_info`, `vendor_checks`, `vendor_guide`, `vendor_api` |
 
@@ -241,6 +241,26 @@ For a JACE, the Niagara version is picked out and explained:
 - or Niagara 5, which this tool talks to over plain BACnet but has not yet been tested against
 
 What a Niagara station reports about itself, as seen in a public plugfest capture (Steve Karg's library, plugfest-tridium-1.pcap, NiagaraAX 3.6 and 3.7; Tridium's N4 PICS does not print these strings): vendor ID 36, Vendor_Name `Tridium`, Model_Name `NiagaraAX Station`, Firmware_Revision `3.6.38` and Application_Software_Version `Tridium 3.6.38`, protocol revision 7, segmentation both ways. That AX station advertised a Max APDU of 480 even over IP; the `NiagaraAX BACnet Advanced Workstation` in the same capture advertised 1476 (firmware `3.7.18`, software `Tridium 3.7.18`). The version picker above finds the number inside the `Tridium ` prefix. Niagara 4 stations, as public internet-scan banners show them (Shodan's BACnet banners, releases from 4.3 to 4.14): Vendor_Name `Tridium`, Model_Name `Niagara4 Station` (no space), Firmware_Revision the dotted build (`4.14.0.162`), Application_Software_Version `Tridium 4.14.0.162`, Description `Local BACnet Device object`. Tridium's BTL listing for the EDGE-10 (BTL-31446) prints the same form (`4.14.3.24.6` / `Tridium 4.14.3.24.6`). An OEM-branded station can differ: one reported Vendor_Name `Tridium` but Application_Software_Version `Distech Controls 4.6.18213.1` with Firmware_Revision `4.4.92.2`, and an Alerton Compass (Niagara AX inside) reported Vendor_Name `Alerton`, Model_Name `Compass` and software `1.5.20170510.1 - BACnet: Tridium 3.8.41.32`. The version picker reads Firmware_Revision first, so these give the Niagara release (4.4 and 3.8). Other Model_Names banners show under Vendor_Name `Tridium`: `Niagara4 BACnet Advanced Workstation` and `Niagara4 BACnet Operator Workstation` (a Supervisor exporting as B-AWS or B-OWS), `NiagaraAX Station`, and OEM names such as `ENS-1`, `TRD-SUP` and `PCI8000`; niagara-mcp treats any device with Vendor_Name `Tridium` as Niagara, so these get the version note too. What sets these strings is now known from Tridium's own code (the `bacnet-rt` module of Niagara 4.15.3.28, the station's Local Device object, read from a licensed install): Vendor_Name defaults to `Tridium`, Vendor_Identifier to 36, Model_Name to `Niagara4 Station`, Segmentation_Supported to segmented-both with Max_Segments_Accepted 255, APDU_Timeout 3000 ms and APDU_Segment_Timeout 2000 ms. Max_APDU_Length_Accepted defaults to 1476 but is an ordinary Local Device setting: the station clamps whatever is entered to between 50 and the largest maximum of its enabled ports. Jake's Honeywell JACE 9000 (Niagara 4.14.0.162) advertised **480** with segmentation both ways, so read it from the device rather than assuming 1476 (niagara-mcp sizes its ReadPropertyMultiple batches to what the station reports). Protocol_Revision is set when the station starts, to the revision that Niagara build supports: 18 on 4.15.3, and Jake's 4.14 station reported 16. When the station starts, Firmware_Revision is set to the BACnet module's own version and Application_Software_Version to that module's vendor plus version, which is why a Tridium build shows `4.14.0.162` / `Tridium 4.14.0.162` and an OEM build can show its own name (`Distech Controls 4.6...`). OEM builds checked the same way: JCI's FX Workbench 14.15.4.33 ships Tridium's Local Device class byte for byte (module vendor `Tridium` 4.15.4.24) and no JCI module changes these values, so an FX80 on that build reports 36, `Tridium` and `Niagara4 Station` despite JCI's PICS naming "Johnson Controls". Honeywell's Optimizer Advanced 4.13.2 does change them: the `honPlantControllerHMI-rt` module's HMI commissioning job calls `setBrandInformation`, which sets Vendor_Name `Honeywell` and Vendor_Identifier 17 (Model_Name is left as `Niagara4 Station`). So an Optimizer Advanced reports 17 / `Honeywell` once its HMI is commissioned and 36 / `Tridium` before; WEBs, Optimizer Supervisor and CIPer stations report 36 unless a Honeywell module does the same, and the version note follows the BACnet module, which normally matches the Niagara build. (The AX station in the plugfest capture also advertised 480.)
+
+
+### Fox hello (optional, Niagara stations)
+
+BACnet cannot tell a Honeywell WEBs station from a Vykon one when both report vendor ID 36. Niagara's own protocol, Fox, can: the first message a station sends on Fox, before anyone logs in, carries its licence **brandId** (the OEM brand), the exact Niagara build, the station name, the **licence host ID** (what Niagara Central and an SMA renewal are keyed on), the Java VM, the operating system and architecture, the time zone and the login scheme.
+
+`fox_hello` sends that one hello (the same message Nmap's `fox-info` script sends) to the station's Fox port, reads the reply and disconnects. It never logs in and writes nothing. The result is stored, shown by `device_inventory`, and a later change of build, brand, host ID or station name is recorded as an identity change, so a Niagara upgrade shows up in the change list.
+
+It is off by default because it opens a second protocol to the station. To use it:
+
+```yaml
+fox:
+  enabled: true
+  port: 1911      # 4911 for Fox over TLS (tls is then on by default)
+  # verify_tls: false   # stations use self-signed certificates; nothing secret is sent
+```
+
+Many sites only allow Fox over TLS (4911), or block it between the office network and the JACE; then the tool says it got no hello. Everything past the hello (the component tree, alarms, histories, licence details) needs a station login, which niagara-mcp does not do: it reads the station over BACnet.
+
+A BACnet device whose own Vendor_Name was not read is listed by its registered ASHRAE name (for example `Novar Corp./Trend Control Systems Ltd. (vendor id 91)`), from a short table of the makers common on Niagara jobs (`niagara_mcp/vendor_names.py`).
 
 ## Other AI clients
 
