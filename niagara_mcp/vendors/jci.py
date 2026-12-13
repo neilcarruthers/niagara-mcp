@@ -182,7 +182,7 @@ class JohnsonControls(VendorProfile):
                           "(including ADF/ADI/BD data points) appear as AI/AO/BI/BO, so AI does not mean a physical "
                           "input. BTL: NAE/NCE/NIE B-BC + B-RTR (8.1); SNE/SNC B-BC + B-RTR (10.1); F4-SNC 12.0 and "
                           "NAE85 14.1.3 add B-SCHUB.",
-                    status="VERIFIED",
+                    status="VERIFIED", model_status="VERIFIED",
                     quirks={"segmentation": "transmit and receive, window 127 (NAE/NCE PICS v9)",
                             "max_apdu": "property 62 is writable but applies only after a reboot; the PICS prints no "
                                         "range or default, so read it live",

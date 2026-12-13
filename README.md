@@ -39,6 +39,19 @@ Do these in order. Each step proves one layer before the next depends on it.
 - BacnetNetwork enabled on UDP 47808, with a Local Device instance.
 - Export table: your real points, the health AVs (`Sys_CPU_Pct`, `Sys_Heap_Used_MB`, `Sys_Heap_Max_MB`, `Sys_Mem_Free_MB`), and the two test points `MCP_Test_SP` and `MCP_Test_Cmd` exported as **commandable** AV and BV.
 - BACnet has no megabyte unit, so the heap and memory AVs arrive with no units. That is expected.
+- Give each writable point (`MCP_Test_SP`, `MCP_Test_Cmd`) a real **Fallback** value, not null. BACnet's Relinquish_Default cannot be null, so a null fallback puts the export descriptor in `{fault}`.
+- Export the two test points with the **Prioritized** descriptors (Bacnet Analog/Binary Value Prioritized Descriptor) and set **BACnet Writable** to 8. Real and health points use plain read-only descriptors.
+- Set short **Object Names** in the export table. Left at the default, a station can export the whole slot path (`Drivers.BacnetNetwork.<device>.points.<point>`); niagara-mcp copes, but the names are what Claude and the tagger read.
+- Check that units come through. On a real 4.14 station, energy (kWh) and frequency (Hz) points exported as `no-units` until the units were set on the points' facets; the tagger flags such points for review.
+
+**Allow BACnet writes.** A BACnet write must pass four checks on the station, and failing any of them returns `WRITE_ACCESS_DENIED`:
+
+1. **Export descriptor:** BACnet Writable includes 8, and the descriptor itself carries the categories (untick Inherit, tick User and your write category). This is the check most often missed.
+2. **User:** the driver-created user named exactly `BACnet`, with only the role below.
+3. **Role:** a role such as `BACnet_MCP` with operator read and write on your write category; Super User off.
+4. **Category on the points:** a new category in CategoryService (duplicate one and give it an unused index; never rename an existing category), ticked on the folder holding the writable points with Inherit off.
+
+To find which check fails, tick Super User on the role for a moment: if the write then works, a category or the role is wrong; if it is still refused, the priority is not in BACnet Writable. Untick Super User afterwards.
 
 **2. Install**
 
@@ -564,7 +577,8 @@ Run `doctor.bat` first: it checks each of these and names the fix.
 | `whois` says no response | Wrong `jace_address`, BACnet network not enabled on the JACE, different subnet with no route, or Windows Firewall dropping the reply. If YABE on the same laptop can see the JACE, add an inbound UDP rule: `New-NetFirewallRule -DisplayName "niagara-mcp BACnet" -Direction Inbound -Protocol UDP -LocalPort 47808,47810 -Action Allow -Profile Private,Domain` (elevated PowerShell). |
 | "UDP port 47808 ... already in use" | YABE, Workbench's BACnet utilities or a second poller is running on the laptop. |
 | "reports instance X, but config.yaml expects Y" | Fix `jace_device_instance`. |
-| Write refused by the JACE | The point is not exported as commandable, or the BACnet licence lacks export (server) write rights. |
+| Write refused by the JACE (`WRITE_ACCESS_DENIED`) | One of the four station checks under "Allow BACnet writes": the descriptor's categories, the `BACnet` user, the role, or the category on the point. Tick Super User on the role briefly to tell a permission problem from a priority one. Otherwise the point is not exported as commandable, or the BACnet licence lacks export (server) write rights. |
+| Export descriptor shows `{fault}` | A writable point with a null Fallback: set a real value. Otherwise read the descriptor's Fault Cause. |
 | Claude says the poller is not running | Start `run_poller.bat` or the scheduled task. Check `logs\poller.log`. |
 | Server missing in Claude Desktop | Run `niagara_setup.py register`, then quit and reopen Claude Desktop fully. Check `%APPDATA%\Claude\logs\mcp-server-niagara-bacnet.log`. Paths in the config must be absolute with doubled backslashes. |
 | Values marked `stale` | The poller is stopped, the JACE is offline, or the laptop slept. |
@@ -590,7 +604,7 @@ Not tested, because it needs your machine or station:
 - Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them. In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
 - Controllers other than the simulator, including MS/TP devices behind a router.
 - The vendor bolt-ons against each vendor's hardware: detection strings, the ECLYPSE and PLCnext web APIs (paths are from the vendors' documentation; their JSON has not been seen), and the network-scan rules on real MS/TP trunks.
-- Things one read of a real device would settle (each is marked in its guide): whether Reliable controllers report a model name, and the model and firmware strings of current Delta products (2011-era Delta devices in a public capture do report Model_Name, with a build number in Firmware_Revision); which vendor ID Honeywell Spyder, JCI FX-PC and FX80/FX90, Carrier i-Vu / Open and Phoenix ILC controllers report; the model and vendor-name strings an APOGEE panel reports; which Device property holds the version on a Tracer SC+ (on a Metasys engine it is Firmware_Revision, seen in a public NAE45 capture); and the instance number of an iSMA module in slave mode.
+- Things one read of a real device would settle (each is marked in its guide): whether Reliable controllers report a model name, and the model and firmware strings of current Delta products (2011-era Delta devices in a public capture do report Model_Name, with a build number in Firmware_Revision); which vendor ID Honeywell Spyder, JCI FX-PC and FX80/FX90, Carrier i-Vu / Open and Phoenix ILC controllers report; the model and vendor-name strings an APOGEE panel reports; whether a Tracer SC+ keeps its release in Application_Software_Version as a legacy Tracer SC does (seen in a public capture; on a Metasys engine it is Firmware_Revision); and the instance number of an iSMA module in slave mode.
 
 ## Design notes
 

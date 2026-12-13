@@ -128,7 +128,7 @@ class Delta(VendorProfile):
                     notes="V3 legacy, firmware 3.40, rev 6: DSC is B-BC (BTL-23809), DAC is B-AAC (BTL-30080). DNA "
                           "(Derived Network Addressing) jumper ON by default; NET2 MS/TP default 76800, "
                           "max 99 controllers per trunk. Programmed in GCL+ (ORCAview or enteliWEB).",
-                    status="VERIFIED"),
+                    status="VERIFIED", model_status="VERIFIED"),
         ProductLine("dvc", "V3 DVC / DFC controllers (DVC-V322, DVC-V304, DFC-304R3-240, DFC-322R3-240)",
                     r"\bD(VC-?V|FC-?)\d{3}",
                     notes="BTL-30080: B-AAC, firmware 3.40, rev 6, COV-A/B. No application guide read, so no point "
@@ -143,7 +143,7 @@ class Delta(VendorProfile):
                     notes="Router address = DIP switch value + 100.", status="VERIFIED"),
         ProductLine("bacstat", "BACstat DNT thermostat (e.g. DNT-T305)", r"\bDNT-", role="thermostat",
                     notes="MS/TP default 76.8k; BACstat DNA addressing limited to instance 4194199. DNA conflict (C04) "
-                          "and MAC conflict (C05) show in its System Stats / System Log.", status="VERIFIED"),
+                          "and MAC conflict (C05) show in its System Stats / System Log.", status="VERIFIED", model_status="VERIFIED"),
         ProductLine("dns", "DNS network sensor (e.g. DNS-14)", r"\bDNS-\d{2}\b", role="sensor",
                     notes="DNS-14: baud AV30 (76800 default), PIN AV31 (default 1011); LINKnet AI instance = LINKnet "
                           "address x 100 + 1.", status="VERIFIED"),

@@ -89,8 +89,8 @@ UC600_TREND_SCOPE = ("Trane KB 44433560370957 describes a UC600 running a KCC pr
 SUPERVISOR_RE = r"tracer\s*sc(\+|\b)|\bconcierge\b|\bensemble\b"
 BCU_RE = r"tracer\s+building\s+control\s+unit|\bBMT[SWX]\b"
 # Which Device property carries the SC+ (Synchrony) version is not published, so each SC+ rule exists twice
-SC_VERSION_NOTE = ("; the rule is from Trane's release notes, but which Device property carries the Synchrony version "
-                   "is unconfirmed, so confirm the version in the SC+ web UI")
+SC_VERSION_NOTE = ("; the rule is from Trane's release notes and reads Application_Software_Version (where a legacy Tracer "
+                   "SC kept its release); confirm the version in the SC+ web UI")
 # BAS sensor points with a documented 15-minute rule
 S400_REFRESH_RE = r"^(Space Temperature|Outdoor Air Temp(erature)?|Space Humidity|(Entering|Source) Water Temp(erature)?) BAS$"
 S700_REFRESH_RE = (r"^(Outdoor Air Temperature|Space Temperature|Outdoor Air Humidity|Space Static Pressure|"
@@ -149,7 +149,7 @@ class Trane(VendorProfile):
         ProductLine("uc400", "Tracer UC400 programmable unit controller (VAV, FCU, RTU, WSHP)", r"\bUC\s?400\b",
                     notes="B-ASC (BTL-25122, fw 8.0); DS-COV-B; MS/TP 9600-76800. Standalone: device ID = rotary MAC. "
                           "Set the rotary before power-up. Configure with Tracer TU or the BACnet Setup Tool.",
-                    status="VERIFIED", quirks={"cov": "DS-COV-B"}, name_hints={**UC400_WSHP_HINTS, **VAV_HINTS}),
+                    status="VERIFIED", model_status="VERIFIED", quirks={"cov": "DS-COV-B"}, name_hints={**UC400_WSHP_HINTS, **VAV_HINTS}),
         ProductLine("uc210", "Tracer UC210 unit controller", r"\bUC\s?210\b",
                     notes="MS/TP; supported by the BACnet Setup Tool and Tracer TU.", status="VERIFIED"),
         ProductLine("uc800", "Tracer UC800 chiller controller", r"\bUC\s?800\b",
@@ -247,20 +247,15 @@ class Trane(VendorProfile):
                    model_re=r"\bUC\s?(210|400|600)\b", field="firmware", max_version="8.6", level="info",
                    fix="Upgrade with Tracer TU (File Transfer Utility), or address the controller directly over USB.",
                    status="VERIFIED", source="Tracer TU User Guide BAS-SVU047C"),
-        # Rule content VERIFIED (BAS-SLB131, BAS-PRD038Q); the property that holds the version is UNVERIFIED, so
-        # each rule is defined once per property and the pair is LIKELY overall.
-        CompatRule("sc_comm34", "Tracer SC+ before 6.0 needs a communication bridge for Comm 3/4 legacy controllers "
-                   "(6.0, June 2024, wires them directly)" + SC_VERSION_NOTE,
-                   model_re=r"tracer\s*sc", field="firmware", max_version="6.0", level="info", status="LIKELY",
-                   source="SC+ release highlights BAS-SLB131; Product Data BAS-PRD038Q"),
+        # Rule content VERIFIED (BAS-SLB131, BAS-PRD038Q). On the wire a legacy Tracer SC put its release in
+        # Application_Software_Version ("v3.00.0558 (release)") and a kernel/hardware build in Firmware_Revision
+        # ("2.6.30_HwVer12A-hydra", 2011 plugfest capture); Symbio BTL firmware strings have the same build form.
+        # Reading Firmware_Revision would compare "2.6.30" or "4.4.44" against SC+ releases, so the rules read the
+        # software version only. LIKELY: no SC+ has been seen on the wire yet.
         CompatRule("sc_comm34_sw", "Tracer SC+ before 6.0 needs a communication bridge for Comm 3/4 legacy controllers "
                    "(6.0, June 2024, wires them directly)" + SC_VERSION_NOTE,
                    model_re=r"tracer\s*sc", field="software", max_version="6.0", level="info", status="LIKELY",
                    source="SC+ release highlights BAS-SLB131; Product Data BAS-PRD038Q"),
-        CompatRule("sc_bacnet_sc", "Tracer SC+ before 5.8 is a BACnet/SC Node only (Hub and CA from 5.8, May 2023)"
-                   + SC_VERSION_NOTE,
-                   model_re=r"tracer\s*sc", field="firmware", max_version="5.8", level="info", status="LIKELY",
-                   source="SC+ release highlights BAS-SLB131"),
         CompatRule("sc_bacnet_sc_sw", "Tracer SC+ before 5.8 is a BACnet/SC Node only (Hub and CA from 5.8, May 2023)"
                    + SC_VERSION_NOTE,
                    model_re=r"tracer\s*sc", field="software", max_version="5.8", level="info", status="LIKELY",

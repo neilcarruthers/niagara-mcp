@@ -6,7 +6,7 @@ Not covered by niagara-mcp (no model string to match): APOGEE MBC/MEC "Power" pa
 
 ## Identify it on the network
 
-- ASHRAE vendor IDs: **7, 9, 22 = "Siemens Schweiz AG"**, **313 = "Siemens Industry, Inc."** [VERIFIED 1]. Former names (old Wireshark tables): 7 Landis & Staefa Division Europe, 9 Siemens Building Technologies Inc., 22 Cerberus AG (fire lineage), 313 Siemens Energy & Automation [VERIFIED 3, a copy of the 2009 ASHRAE list].
+- ASHRAE vendor IDs: **7, 9, 22 = "Siemens Schweiz AG"**, **313 = "Siemens Industry, Inc."** [VERIFIED 1]. Former names (old Wireshark tables): 7 Landis & Staefa Division Europe, 9 Siemens Building Technologies Inc., 22 Cerberus AG (fire lineage), 313 Siemens Energy & Automation [VERIFIED 3, a copy of the 2009 ASHRAE list]. Seen on the wire: two devices at the Siemens 2011 plugfest table sent I-Am with vendor ID 7; their model and version strings were not read in the capture [VERIFIED 72].
 - What devices actually report:
 
 | Family | Reported vendor ID / name | Tag |
@@ -323,3 +323,4 @@ niagara-mcp writes at priority 8 by default. On Siemens that is the **operator**
 69. Baudrate Siemens Desigo driver (Niagara Marketplace) - https://www.tridium.com/us/en/niagara-marketplace/baudrate/siemens-desigo
 70. Siemens Industry Online Support forum post 1199968 (third-party devices into PX, PXG3.M) - https://support.industry.siemens.com/forum/ww/en/post/1199968
 71. Siemens Industry Online Support forum post 1262711 (PXC5.E003 MS/TP) - https://support.industry.siemens.com/forum/CN/en/post/1262711
+72. Steve Karg BACnet capture library, plugfest-2011-siemens-1.pcap: https://kargs.net/captures/

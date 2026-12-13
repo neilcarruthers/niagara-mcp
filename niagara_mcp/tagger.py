@@ -174,6 +174,9 @@ NON_SEMANTIC = {"point", "cur", "his", "writable", "kind", "unit", "dis", "navNa
                 "actions", "precision", "enum", "minVal", "maxVal", "hisInterpolate"}
 
 
+NIAGARA_SLOT_RE = re.compile(r"^Drivers\.[^.]+\.([^.]+)\.points\.(.+)$")
+
+
 def unit_symbol(units: str) -> str:
     return UNITS.get(units or "", (units or "", ""))[0]
 
@@ -379,9 +382,16 @@ def infer(point: Any, abbrev: dict[str, list[str]], equip_rules: list[dict] | No
     units = point["units"] or ""
     uq = unit_quantity(units)
 
-    equip, name = match_equip_rule(equip_rules, point["name"])
+    # A Niagara export can name objects by their slot path ("Drivers.BacnetNetwork.PS3HD-R-D-N.points.Current CH1 A",
+    # seen on a real 4.14 station): read the point name after "points." and take the device as the equipment.
+    full_name = point["name"] or ""
+    slot = NIAGARA_SLOT_RE.match(full_name)
+    point_name = slot.group(2) if slot else full_name
+    equip, name = match_equip_rule(equip_rules, point_name)
     if equip is None:
-        equip, rest = split_equip(tokenize(point["name"]))
+        equip, rest = split_equip(tokenize(point_name))
+        if equip is None and slot:
+            equip = {"id": slot.group(1).upper(), "kind": None, "dis": slot.group(1)}
     else:
         rest = tokenize(name)
     # a phase reference only means something next to an electrical quantity
@@ -394,6 +404,9 @@ def infer(point: Any, abbrev: dict[str, list[str]], equip_rules: list[dict] | No
     nd, dd = _dims(name_atoms), _dims(desc_atoms)
     p = Proposal(equip=equip)
     notes = p.notes
+    if slot:
+        notes.append(f"the object name is a Niagara slot path; read it as '{point_name}' on device '{slot.group(1)}' "
+                     "(set short Object Names in the export table to avoid this)")
     notes += nd["notes"]
 
     # name wins; the description fills gaps and is checked for agreement
@@ -417,6 +430,13 @@ def infer(point: Any, abbrev: dict[str, list[str]], equip_rules: list[dict] | No
     if func == "sp" and quantity is None and uq == "pressure" and is_input:
         quantity, func = "pressure", None
         notes.append("read 'SP' as static pressure because the point is a pressure input")
+
+    # The name gives a quantity that has units but the export sent none (a real 4.14 station exported kWh and Hz
+    # meter points as no-units): flag it rather than guess the unit.
+    if analog and units in ("", "no-units") and quantity in ("energy", "freq", "power", "current", "volt", "temp",
+                                                              "pressure", "flow"):
+        notes.append(f"the name reads as {quantity} but the BACnet export has no units: set the units on the point's "
+                     "facets or export descriptor in Workbench")
 
     # quantity from units when the text did not say
     quantity_from_units = False
