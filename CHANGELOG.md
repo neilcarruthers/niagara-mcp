@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Niagara profile for the simulator, and an end-to-end test for it.** `sim_jace.py --niagara` serves a Niagara 4 export:
+  vendor 36 / `Tridium` / `Niagara 4 Station` / firmware `4.14.0.162`, Max APDU 480, segmentation both ways; a commandable
+  Multi-State Value and a Multi-State Input (states 1..N with State_Text); a commandable AV whose descriptor lists only
+  priority 10 under BACnet Writable, so a priority-8 write gets `WRITE_ACCESS_DENIED`; slot-path object names with a meter's
+  energy and frequency exported as no-units. `--niagara-no-export` is the same station with the BACnet licence's export
+  attribute off (only the Device object). Each behaviour is sourced in the code (Niagara 4.15 BACnet Guide topics, the 4.14
+  bench JACE, the AX plugfest capture). New `tests/e2e_niagara.py` (48 checks, in CI) drives the poller and a real MCP client
+  through it. A model, not a Niagara station: the N4 device strings are a guess.
+- **Multistate overrides check the state.** A state past the station's last State_Text entry (or an unknown name) is refused
+  at propose, confirm and in the poller instead of being sent for the station to reject; a state name ("Comfort") is
+  accepted as well as a number; the preview and the confirm result show the state's name; `list_points` shows it too.
+- **A refused write explains itself.** `WRITE_ACCESS_DENIED` now says the point's descriptor may not list that priority under
+  BACnet Writable, the `BACnet` user may lack permission on the category, or the point is not commandable, that nothing was
+  changed, and points at the README.
+- **No-units meter points are held for review.** The tagger already noted that a point named like energy or frequency had
+  no units in the export (as on the bench JACE), but when the name read cleanly the point was still auto-accepted and the
+  note was dropped. Such points now go to the review queue with the note (unless the station's own imported tags describe them).
+- **A station that exports only its Device object is no longer "0 points".** Discovery notes it, and `poller_status`,
+  `list_points`, `get_station_health`, `refresh_points`, a read of an unknown point and `doctor` say so and point at the
+  BACnet licence's `export` attribute and the README troubleshooting row.
 - **README checked against the Niagara 4 BACnet Guide** shipped with Niagara 4.15 (docBacnet), replacing citations of the
   AX-era guide: write permissions for the `BACnet` user, alarm export prerequisites (matching algorithm, one extension,
   Notification Class per alarm class, no alarms from schedules), enum ranges starting at 1, history ReadRange by time and

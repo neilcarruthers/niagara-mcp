@@ -178,8 +178,11 @@ def _classify(exc: BaseException, what: str) -> BacnetError:
     if "write-access-denied" in low:
         return BacnetError(
             "write_denied",
-            f"The JACE refused the write ({what}). The point is probably not exported "
-            "as commandable, or the BACnet licence does not allow writes in.",
+            f"The JACE refused the write ({what}): WRITE_ACCESS_DENIED (access denied). On a Niagara station "
+            "this means the point's export descriptor does not list that priority under BACnet Writable, or the "
+            "driver's `BACnet` user has no write permission on the point's category, or the point is not exported "
+            "as commandable, or the BACnet licence does not allow writes in. Nothing was changed. "
+            "See the README, \"Allow BACnet writes\".",
         )
     if "value-out-of-range" in low:
         return BacnetError("out_of_range", f"The JACE rejected the value as out of range ({what}).")

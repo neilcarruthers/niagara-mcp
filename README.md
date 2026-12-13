@@ -206,6 +206,8 @@ A pip install with nothing set uses the per-user folder. `niagara-mcp-setup init
 
 `.venv\Scripts\python.exe tests\e2e_sim.py` runs the whole acceptance list against the simulator through a real MCP client (84 checks, about two and a half minutes).
 
+`sim_jace.py --niagara` makes the simulator behave like a Niagara 4 BACnet export instead of a generic JACE stand-in: Tridium's vendor ID 36 and Niagara-style identity strings, Multi-State Value (commandable) and Multi-State Input objects with 1..N states, a commandable point that refuses writes at any priority but its BACnet Writable one (`WRITE_ACCESS_DENIED`), and objects named by their slot path with the meter's energy and frequency exported as no-units. `--niagara-no-export` is the same station with the BACnet licence's `export` attribute off: it exports only its Device object. Where each behaviour comes from is in the comments of `niagara_mcp/sim_jace.py`. `tests/e2e_niagara.py` runs both through the poller and a real MCP client (it needs `config.niagara.yaml`, which ships in `niagara_mcp/configs`).
+
 ## Tools
 
 | Group | Tools |
@@ -569,7 +571,7 @@ Inside `niagara_mcp/`:
 | `s223.py` | ASHRAE 223P model export and validation. |
 | `energy.py` | Meter discovery and energy summaries. |
 | `report.py` | Building health report. |
-| `sim_jace.py` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller). |
+| `sim_jace.py` | Simulated JACE (`--extras`: planted faults, alarms, schedules, a proving fan; `--generic`: a plain BACnet VAV controller; `--niagara`: a Niagara 4 export profile; `--niagara-no-export`: a licence that exports only the Device object). |
 | `vendors/` | Vendor bolt-ons (one module per vendor, e.g. `honeywell.py`, `jci.py`, `trane.py`), their field guides (`guides/`), points-list importers and the framework (`base.py`). |
 | `fieldtools.py`, `vendor_common.py` | Override sweep, network scan analysis, clock check, alarm audit, exports and snapshots; vendor-neutral checks. |
 | `niagara_setup.py` | Setup wizard (`init`), AI-client registration (`register`) and the health check (`doctor`). |
@@ -584,6 +586,7 @@ Run `doctor.bat` first: it checks each of these and names the fix.
 | "UDP port 47808 ... already in use" | YABE, Workbench's BACnet utilities or a second poller is running on the laptop. |
 | "reports instance X, but config.yaml expects Y" | Fix `jace_device_instance`. |
 | Write refused by the JACE (`WRITE_ACCESS_DENIED`) | One of the four station checks under "Allow BACnet writes": the descriptor's categories, the `BACnet` user, the role, or the category on the point. Tick Super User on the role briefly to tell a permission problem from a priority one. Otherwise the point is not exported as commandable, or the BACnet licence lacks export (server) write rights. |
+| `list_points` shows 0 points with an `export_warning`, or `doctor` says "only the Device object is exported" | The station answers, but its object list holds nothing besides the Device object. If the Export Table has points in it, the BACnet licence's `export` attribute is false: the descriptors show fault with the Fault Cause "Server capability not licensed" (Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet), topic "Limits imposed by the BACnet licenses"). Get a licence with BACnet export enabled, restart the station, then run `refresh_points`. If the table is empty, add the points in Workbench. |
 | Export descriptor shows `{fault}` | A writable point with a null Fallback: set a real value. Otherwise read the descriptor's Fault Cause. |
 | Claude says the poller is not running | Start `run_poller.bat` or the scheduled task. Check `logs\poller.log`. |
 | Server missing in Claude Desktop | Run `niagara_setup.py register`, then quit and reopen Claude Desktop fully. Check `%APPDATA%\Claude\logs\mcp-server-niagara-bacnet.log`. Paths in the config must be absolute with doubled backslashes. |
@@ -599,6 +602,8 @@ Tested: the full stack against simulated controllers on Linux with Python 3.13 a
 The alarms, schedules, multi-station support, fault detection, commissioning, reports and 223P export have **only been tested against the simulator**. Before relying on them, try each one on a bench JACE.
 
 Tested on a bench JACE (Niagara 4.14): discovery, polling, the override and release path through Claude Desktop, the allowlist refusal and the audit log.
+
+Tested against a **Niagara profile of the simulator** (`sim_jace.py --niagara`, `tests/e2e_niagara.py`, 48 checks). The profile is modelled on the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet) and on the 4.14.0.162 bench station; it is **still a simulator, not a Niagara station**, and the N4 device strings it reports (Model_Name `Niagara 4 Station`) are a guess modelled on the AX capture, not seen on the wire. What it adds is end-to-end coverage of paths the generic simulator never reached: reading the station's identity and Niagara version, Multi-State Value and Input objects (State_Text, an override by state name or number, a state past the last one refused before anything is sent, release), a write the station answers with `WRITE_ACCESS_DENIED` (the message, the audit entry, no command left pending), slot-path object names (equipment from the device segment, no-units energy and frequency points held for review), and a station that exports only its Device object (the warning in `poller_status`, `list_points`, `get_station_health`, `refresh_points` and `doctor`). A passing run shows niagara-mcp handles those replies as the guide and the bench station describe them; it does not show a real station sends them that way.
 
 Checked against real captured BACnet traffic (`tests/test_real_apdus.py`, 39 APDUs from the public captures at kargs.net/captures, listed with capture file and frame number in `tests/fixtures/real_apdus.json`). These captures come from other vendors' devices and test tools, **not from Niagara stations**; they show that the bytes niagara-mcp reads and writes are valid BACnet as real devices send and expect it, not that a Niagara station accepts them. What was checked:
 

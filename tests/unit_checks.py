@@ -614,6 +614,24 @@ check(_slot.equip and _slot.equip["id"] == "PS3HD-R-D-N" and _slot.tags.get("cur
 _nu = _tg.infer({"object_type": "analog-value", "name": "Imported Energy Sum Element A", "description": "",
                  "units": "no-units", "commandable": 0}, _tg.load_abbrev(None))
 check(any("no units" in n for n in _nu.notes), "energy point exported as no-units is flagged", "; ".join(_nu.notes))
+check(_nu.hold and any("no units" in n for n in _nu.hold), "...and held for review even though the name reads cleanly", str(_nu.hold))
+
+print("\nMultistate writes (state names and range)")
+import json as _json  # noqa: E402
+
+_ms = {"name": "Mode", "object_type": "multi-state-value", "units": "", "present": 1, "commandable": 1,
+       "extra": _json.dumps({"state_text": ["Off", "Eco", "Comfort", "Boost"]})}
+check(overrides.coerce_value(_ms, "comfort", {}) == 3.0 and overrides.coerce_value(_ms, 4, {}) == 4.0
+      and overrides.coerce_value(_ms, "2", {}) == 2.0, "a state name (any case), number or numeric string is accepted")
+for _bad in (5, 0, 2.5, "Turbo"):
+    try:
+        overrides.coerce_value(_ms, _bad, {})
+        check(False, f"multistate value {_bad!r} refused")
+    except overrides.OverrideRefused:
+        check(True, f"multistate value {_bad!r} refused")
+check(overrides.coerce_value({**_ms, "extra": "{}"}, 7, {}) == 7.0, "with no State_Text known, a whole number is passed on")
+check(overrides.state_name(_ms, 3) == "Comfort" and overrides.state_name(_ms, 9) is None and overrides.state_name(P, 3) is None,
+      "state_name maps a state number to its text")
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)
