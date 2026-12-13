@@ -2,6 +2,11 @@
 
 Thanks for helping. A few ground rules keep this safe to run against real buildings.
 
+## Ways to help without writing code
+
+- **Field reports.** The vendor guides mark claims that need one read of a real device. Use the "Field report" issue template.
+- **Bench testing.** Run a feature that is listed as simulator-only (see "What has been tested" in the README) on a bench station and report what happened.
+
 ## Before you open a pull request
 
 1. Run the offline checks: `python tests/unit_checks.py` (must end with `ALL PASSED`).

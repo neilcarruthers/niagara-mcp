@@ -24,6 +24,10 @@ Claude Desktop ──stdio──> server.py ──reads──> data\bas.db <─�
 
 The poller is the only process that talks BACnet. It runs all the time and keeps the database live. The MCP server works through the database, and asks the poller for anything that needs the wire (live reads, priority arrays, overrides, releases).
 
+## Why this exists
+
+Most commercial buildings run on BACnet controllers and supervisors such as Niagara, but the people who keep them running (controls techs, integrators, facility staff) have had almost no open tooling that lets an AI assistant work with a live building *safely*. The usual options are vendor-locked cloud analytics or nothing. niagara-mcp is an open, local-first bridge: the data stays on site, every write is allowlisted and confirmed, and the same server works across twelve controller vendors rather than one.
+
 ## Get it running
 
 Do these in order. Each step proves one layer before the next depends on it.
@@ -523,6 +527,13 @@ Not tested, because it needs your machine or station:
 - **Locations are RealEstateCore classes.** Brick 1.5 deprecates its own Site/Floor/Zone classes in favour of REC, so exports use `rec:Site`, `rec:Level`, `rec:HVACZone`. Hydronic loops export as Brick collections (`rec:includes`) with `feeds` between the equipment on either side.
 - **VBIS is equipment-only** and uses the Brick 1.3 master list, which is the last one brickschema ships.
 - **Abbreviations** are seeded from brickschema's map plus a standard HVAC set. Teach site-specific ones with `add_abbreviation`.
+
+## Maintainers and credits
+
+- **Neil Carruthers** ([@neilcarruthers](https://github.com/neilcarruthers)): maintainer. Journeyman electrician and BAS integrator; owns the design, field testing and releases.
+- **Jake**: co-built the server, poller and test suites.
+
+Field reports are the most useful contribution: open an issue with what a real controller returned (model string, vendor ID, firmware format) so a bolt-on's UNVERIFIED claims can be settled.
 
 ## Contributing, security and licence
 
