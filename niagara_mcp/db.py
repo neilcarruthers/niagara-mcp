@@ -290,6 +290,24 @@ def jd(obj: Any) -> str:
     return json.dumps(obj, separators=(",", ":"), sort_keys=True, default=str)
 
 
+# Shown wherever "0 points" would otherwise be the whole story. Source: Niagara 4 BACnet Guide shipped with
+# Niagara 4.15 (docBacnet), topic "Limits imposed by the BACnet licenses": with the licence's export attribute false
+# only the Device object is exported and every descriptor goes into fault, Fault Cause "Server capability not licensed".
+NO_EXPORT_MESSAGE = (
+    "The station exports only its Device object: its object list holds no points, histories or schedules. If the "
+    "Export Table in Workbench has points in it, the station's BACnet licence most likely has its `export` attribute "
+    "set to false (the descriptors then show fault, Fault Cause \"Server capability not licensed\"): get a licence "
+    "with BACnet export enabled and restart the station. If the table is simply empty, add the points in Workbench. "
+    "See the README troubleshooting table, then run refresh_points."
+)
+
+
+def export_warning(conn: sqlite3.Connection) -> str | None:
+    """NO_EXPORT_MESSAGE when the last discovery found nothing but the Device object, else None."""
+    row = conn.execute("SELECT value FROM meta WHERE key='export_state'").fetchone()
+    return NO_EXPORT_MESSAGE if row is not None and jl(row["value"]).get("only_device") else None
+
+
 def jl(text: str | None, default: Any = None) -> Any:
     if text is None or text == "":
         return {} if default is None else default

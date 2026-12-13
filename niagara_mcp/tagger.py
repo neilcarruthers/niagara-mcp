@@ -335,6 +335,8 @@ class Proposal:
     equip: dict | None = None
     confidence: float = 0.0
     notes: list[str] = field(default_factory=list)
+    # reasons that send the point to review even when the name reads cleanly (a no-units export of a metered quantity)
+    hold: list[str] = field(default_factory=list)
 
     def markers(self) -> set[str]:
         return {k for k, v in self.tags.items() if v is True}
@@ -435,8 +437,10 @@ def infer(point: Any, abbrev: dict[str, list[str]], equip_rules: list[dict] | No
     # meter points as no-units): flag it rather than guess the unit.
     if analog and units in ("", "no-units") and quantity in ("energy", "freq", "power", "current", "volt", "temp",
                                                               "pressure", "flow"):
-        notes.append(f"the name reads as {quantity} but the BACnet export has no units: set the units on the point's "
-                     "facets or export descriptor in Workbench")
+        msg = (f"the name reads as {quantity} but the BACnet export has no units: set the units on the point's "
+               "facets or export descriptor in Workbench")
+        notes.append(msg)
+        p.hold.append(msg)
 
     # quantity from units when the text did not say
     quantity_from_units = False
@@ -714,11 +718,13 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
             notes = list(proposal.notes) + conflicts
             equip = proposal.equip
             confidence = proposal.confidence
+            hold = list(proposal.hold)
             if niagara:
                 n_markers = {k for k, v in niagara.items() if v is True} - NON_SEMANTIC
                 if len(n_markers) >= 3 and not conflicts:
                     confidence = max(confidence, 0.9)  # a tagged station is trusted over name rules
                     notes = [n for n in notes if "unrecognised" not in n and "nothing in the name" not in n]
+                    hold = []  # the station's own tags say what the point is
                 ref = niagara.get("equipRef")
                 if isinstance(ref, str) and ref:
                     kind_guess = split_equip(tokenize(ref))[0]
@@ -737,7 +743,7 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
             candidate = dict(point)
             candidate.update({"tags": db.jd(tags), "equip_id": equip_id})
             failures = quality.structural_failures(candidate, tags, equip_id or (equip or {}).get("id"))
-            if confidence >= threshold and not conflicts and not failures and equip_id:
+            if confidence >= threshold and not conflicts and not failures and equip_id and not hold:
                 conn.execute(
                     "UPDATE points SET tags=?, tag_src=?, equip_id=?, tag_status='auto', tag_confidence=?, "
                     "proposed=NULL, review_reason=NULL, exclude_reason=NULL WHERE id=?",

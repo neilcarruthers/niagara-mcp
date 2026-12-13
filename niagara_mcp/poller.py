@@ -83,6 +83,15 @@ class Poller:
             instance = await self.client.identify()
             everything = await self.client.object_list_all()
         objects = [(t, i) for t, i in everything if t in OBJ_SHORT]
+        # nothing but the Device object (and the Network Port some stacks add): a licence without BACnet export
+        only_device = not any(t not in ("device", "network-port") for t, _ in everything)
+        was = self.conn.execute("SELECT value FROM meta WHERE key='export_state'").fetchone()
+        if only_device != bool(was and db.jl(was["value"]).get("only_device")):  # log on a change, not every pass
+            (log.warning if only_device else log.info)(
+                "%s", db.NO_EXPORT_MESSAGE if only_device else "The station exports objects again.")
+        self.conn.execute("INSERT INTO meta(key, value) VALUES ('export_state', ?) "
+                          "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (db.jd({"only_device": only_device, "objects": len(everything)}),))
         log_instances = [i for t, i in everything if t == "trend-log"]
         schedule_instances = [i for t, i in everything if t == "schedule"]
         metas: list[ObjectMeta] = []
@@ -158,6 +167,8 @@ class Poller:
         self._status(last_discovery_ts=ts, device_instance=instance)
         self._set_online(True)
         summary = {"objects": len(metas), "added": added, "changed": changed, "removed": gone}
+        if only_device:
+            summary["warning"] = db.NO_EXPORT_MESSAGE
         if added or changed or gone:
             log.info("Discovery: %s", summary)
         if self.cfg["schedules"].get("enabled", True):

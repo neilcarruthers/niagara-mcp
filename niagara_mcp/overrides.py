@@ -7,6 +7,7 @@ the trust boundary: nothing gets written just because a row appeared there.
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
@@ -56,6 +57,24 @@ def check_allowed(cfg: Config, point: Any) -> dict:
     return entry
 
 
+def state_text(point: Any) -> list[str]:
+    """The station's State_Text for a multistate point (empty when unknown or not multistate)."""
+    try:
+        extra = json.loads(point["extra"] or "{}")
+    except (KeyError, IndexError, TypeError, ValueError):
+        return []
+    return [str(t) for t in (extra.get("state_text") or [])] if isinstance(extra, dict) else []
+
+
+def state_name(point: Any, value: Any) -> str | None:
+    """'Comfort' for state 3 of a multistate point whose State_Text is known."""
+    if value is None or point["object_type"] not in MULTISTATE:
+        return None
+    states = state_text(point)
+    n = int(float(value))
+    return states[n - 1] if 1 <= n <= len(states) else None
+
+
 def coerce_value(point: Any, raw: Any, entry: dict) -> float:
     """Validate a requested value against the point type and its limits."""
     otype = point["object_type"]
@@ -71,6 +90,18 @@ def coerce_value(point: Any, raw: Any, entry: dict) -> float:
         if text in _FALSE or text in ("0.0",):
             return 0.0
         raise OverrideRefused(f"{name} is binary; give on/off (or true/false, 1/0), not {raw!r}.")
+    if otype in MULTISTATE and isinstance(raw, str) and raw.strip():
+        # a state name ("Comfort") is accepted when the station's State_Text is known
+        states = state_text(point)
+        wanted = raw.strip().lower()
+        try:
+            float(wanted)
+        except ValueError:
+            hits = [i + 1 for i, t in enumerate(states) if t.strip().lower() == wanted]
+            if not hits:
+                known = ", ".join(f"{i + 1}={t}" for i, t in enumerate(states)) or "the station gave no state text"
+                raise OverrideRefused(f"{name} has no state called {raw!r} ({known}). Give a state number or name.") from None
+            raw = hits[0]
     try:
         value = float(raw)
     except (TypeError, ValueError):
@@ -81,6 +112,11 @@ def coerce_value(point: Any, raw: Any, entry: dict) -> float:
     if otype in MULTISTATE:
         if value != int(value) or value < 1:
             raise OverrideRefused(f"{name} is multistate; give a whole state number of 1 or more.")
+        states = state_text(point)
+        if states and value > len(states):
+            # BACnet state numbers run 1..Number_Of_States; the station would answer value-out-of-range
+            known = ", ".join(f"{i + 1}={t}" for i, t in enumerate(states))
+            raise OverrideRefused(f"State {int(value)} does not exist on {name}; it has {len(states)} states ({known}).")
         if lo is not None and not (float(lo) <= value <= float(hi)):
             raise OverrideRefused(f"State {int(value)} is outside the allowed range {lo} to {hi} for {name}.")
         return value

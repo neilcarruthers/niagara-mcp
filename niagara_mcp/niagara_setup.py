@@ -713,7 +713,7 @@ def check_station(rep: Report, cfg: Any, index: int, offline: bool) -> None:
     if offline:
         return
     # ---- network and the station itself
-    from .bacnet_client import BacnetClient, BacnetError, detect_local_ip
+    from .bacnet_client import OBJ_SHORT, BacnetClient, BacnetError, detect_local_ip
 
     if ip == "auto":
         try:
@@ -748,10 +748,13 @@ def check_station(rep: Report, cfg: Any, index: int, offline: bool) -> None:
             desc = " / ".join(str(info[k]) for k in ("name", "vendor", "model", "software") if info.get(k))
             rep.add(OK, f"{label}Station answers", f"{b['jace_address']} instance {inst}" + (f" ({desc})" if desc else ""))
             try:
-                objs = await client.object_list()
-                n = len(objs)
-                rep.add(OK if n else WARN, f"{label}Exported points", f"{n} objects",
-                        "add points to the BACnet export table in Workbench")
+                everything = await client.object_list_all()
+                n = len([o for o in everything if o[0] in OBJ_SHORT])
+                if not any(t not in ("device", "network-port") for t, _ in everything):
+                    rep.add(WARN, f"{label}Exported points", "only the Device object is exported", db.NO_EXPORT_MESSAGE)
+                else:
+                    rep.add(OK if n else WARN, f"{label}Exported points", f"{n} objects",
+                            "add points to the BACnet export table in Workbench")
             except BacnetError as exc:
                 rep.add(FAIL, f"{label}Exported points", exc.message)
         finally:

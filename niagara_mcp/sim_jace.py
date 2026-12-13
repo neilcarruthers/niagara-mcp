@@ -18,6 +18,12 @@ Export Table does, so history copying can be tried too.
                 three BACnet Schedule objects
     --generic   be a plain BACnet controller instead of a JACE: one VAV box, no
                 health points and no histories (for multi-station tests)
+    --niagara   behave like a Niagara 4 BACnet export instead of a generic JACE stand-in: the
+                station's own identity strings, multistate exports, points that refuse writes at
+                the wrong priority, slot-path object names. Sources are in the NIAGARA_* comments.
+    --niagara-no-export
+                --niagara with the BACnet licence's export attribute off: the station exports
+                only its Device object
 """
 
 from __future__ import annotations
@@ -124,6 +130,56 @@ GENERIC_POINTS = [
     ("VAV3_Flow", "AI", 2, "litersPerSecond", 140.0, "Airflow", False, 6.0),
     ("VAV3_Dmpr", "AO", 1, "percent", 35.0, "Damper position command", True, 2.0),
 ]
+
+
+# --niagara: what a Niagara 4 station's BACnet export looks like, as far as it is documented or was seen.
+# Each entry below says where the behaviour comes from. This is a model, not a recording: nobody has captured
+# a Niagara 4 station's device object on the wire yet (see the README, "What has been tested").
+#
+# Identity. Vendor 36, Vendor_Name "Tridium", Max APDU 480 and segmentation both ways are what a NiagaraAX
+# station sent in a public plugfest capture (plugfest-tridium-1.pcap: Model_Name "NiagaraAX Station",
+# Firmware_Revision "3.6.38", Application_Software_Version "Tridium 3.6.38"). The Niagara 4 strings are NOT seen
+# on the wire; "Niagara 4 Station" is a guess modelled on the AX one. The build number "4.14.0.162" is the bench
+# JACE (4.14.0.162).
+NIAGARA_IDENTITY = {
+    "vendor_id": 36,
+    "vendor_name": "Tridium",
+    "model": "Niagara 4 Station",
+    "firmware": "4.14.0.162",
+    "software": "Tridium 4.14.0.162",
+    "max_apdu": 480,
+}
+
+# Writes. Niagara's BACnet Guide (4.15, topic "Configuring exported objects for write") says a point accepts a
+# BACnet write only if the descriptor lists that priority under BACnet Writable (and the BACnet user may write the
+# point's category); bench JACE 4.14 answered WRITE_ACCESS_DENIED otherwise. So a commandable point carries the
+# set of priorities it accepts, and a write (or a release) at any other priority is refused.
+# (name, type, instance, units, start, description, writable priorities, extra)
+#   extra: state text for multistate objects, or None
+NIAGARA_SLOT = "Drivers.BacnetNetwork.PS3HD-R-D-N.points."
+NIAGARA_POINTS = [
+    # the two test points, exported with the Prioritized descriptors and BACnet Writable = 8 (README, Station prep)
+    ("MCP_Test_SP", "AV", 10, "degreesCelsius", 21.0, "MCP override test setpoint", {8}, None),
+    ("MCP_Test_Cmd", "BV", 1, None, 0, "MCP override test command", {8}, None),
+    # a commandable AV exported with BACnet Writable = 10 only: the usual "someone wrote 8 in the guide, the
+    # descriptor says 10" mistake. A priority-8 write is denied; a priority-10 write would work.
+    ("MCP_Test_P10", "AV", 11, "degreesCelsius", 20.0, "Commandable, but only priority 10 is BACnet Writable", {10}, None),
+    # Multistate. Guide, topic "Types of objects to export": an EnumPoint/EnumWritable exports as MSI/MSV only if its
+    # range starts at 1 and is contiguous; BACnet state numbers are therefore 1..N and State_Text has N entries.
+    # The writable one is an EnumWritable exported with the Multi-State Value Prioritized descriptor.
+    ("MCP_Test_Mode", "MSV", 1, None, 1, "Mode command (EnumWritable)", {8}, ["Off", "Eco", "Comfort", "Boost"]),
+    ("AHU1_Mode_Sts", "MSI", 1, None, 2, "Operating mode (EnumPoint)", set(), ["Off", "Heating", "Cooling"]),
+    # Object Name defaults to the full component path (guide, every descriptor topic: path under Config, '.'
+    # delimited); the bench JACE exported exactly such names. The meter's kWh and Hz points came out as no-units
+    # on the bench JACE (the facets carried the units, the export did not), the amps and volts kept theirs.
+    (NIAGARA_SLOT + "Current CH1 A", "AI", 101, "amperes", 12.4, "", set(), None),
+    (NIAGARA_SLOT + "Voltage L1-N", "AI", 102, "volts", 121.3, "", set(), None),
+    (NIAGARA_SLOT + "Active Power", "AI", 103, "kilowatts", 3.2, "", set(), None),
+    (NIAGARA_SLOT + "Active Energy", "AI", 104, "noUnits", 48210.5, "", set(), None),
+    (NIAGARA_SLOT + "Frequency", "AI", 105, "noUnits", 60.0, "", set(), None),
+]
+# the health points are exported with short names, as the README's station prep asks
+NIAGARA_HEALTH = [p for p in POINTS if p[0].startswith("Sys_")]
 
 
 # Station histories, as Trend Log objects.
@@ -330,6 +386,63 @@ def build_objects(points=None):
     return objects
 
 
+def build_niagara_objects():
+    """The --niagara export: points that accept BACnet writes only at their BACnet Writable priorities, multistate
+    exports, and slot-path object names. Returns the same (object, start, drift, analog, commandable) rows as
+    build_objects()."""
+    from bacpypes3.basetypes import EngineeringUnits
+    from bacpypes3.errors import ExecutionError
+    from bacpypes3.local.analog import AnalogInputObject, AnalogValueObject
+    from bacpypes3.local.binary import BinaryValueObject
+    from bacpypes3.local.cmd import Commandable
+    from bacpypes3.local.multistate import MultiStateInputObject, MultiStateValueObject
+    from bacpypes3.primitivedata import CharacterString
+
+    writable_at: dict[str, frozenset] = {}  # object identifier -> priorities its descriptor lists under BACnet Writable
+
+    class WritableAt:
+        """Refuses present-value writes (and releases) at priorities the descriptor's BACnet Writable lacks."""
+
+        async def write_property(self, attr, value, index=None, priority=None):
+            allowed = writable_at.get(str(self.objectIdentifier), frozenset())
+            if str(attr).replace("-", "").lower() == "presentvalue" and (priority or 16) not in allowed:
+                # WRITE_ACCESS_DENIED is an Error-Class PROPERTY code in the standard; that is what bench JACE 4.14 returned
+                raise ExecutionError("property", "write-access-denied")
+            await super().write_property(attr, value, index, priority)
+
+    class NAV(WritableAt, Commandable, AnalogValueObject):
+        pass
+
+    class NBV(WritableAt, Commandable, BinaryValueObject):
+        pass
+
+    class NMSV(WritableAt, Commandable, MultiStateValueObject):
+        pass
+
+    long = {"AI": "analogInput", "AV": "analogValue", "BV": "binaryValue", "MSV": "multiStateValue", "MSI": "multiStateInput"}
+    objects = []
+    for name, typ, inst, units, start, desc, writable, states in NIAGARA_POINTS:
+        kwargs = dict(objectIdentifier=(long[typ], inst), objectName=name, description=desc,
+                      statusFlags=[0, 0, 0, 0], eventState="normal", outOfService=False)
+        analog = typ in ("AI", "AV")
+        if analog:
+            kwargs.update(presentValue=float(start), units=EngineeringUnits(units))
+        elif typ == "BV":
+            kwargs["presentValue"] = "active" if start else "inactive"
+        else:
+            kwargs.update(presentValue=int(start), numberOfStates=len(states),
+                          stateText=[CharacterString(t) for t in states])
+        if typ in ("AV", "BV", "MSV"):
+            kwargs["relinquishDefault"] = kwargs["presentValue"]
+            cls = {"AV": NAV, "BV": NBV, "MSV": NMSV}[typ]
+            obj = cls(**kwargs)
+            writable_at[str(obj.objectIdentifier)] = frozenset(writable)
+        else:
+            obj = (AnalogInputObject if typ == "AI" else MultiStateInputObject)(**kwargs)
+        objects.append((obj, start, 0.5 if name.endswith("Current CH1 A") else 0.0, analog, typ in ("AV", "BV", "MSV")))
+    return objects
+
+
 async def _serve() -> None:
     ap = argparse.ArgumentParser(description="Simulated JACE (BACnet/IP)")
     ap.add_argument("--ip", default="127.0.0.1/24")
@@ -339,12 +452,17 @@ async def _serve() -> None:
     ap.add_argument("--no-histories", action="store_true", help="export no Trend Log objects")
     ap.add_argument("--extras", action="store_true", help="add faults, alarms, a proving fan and schedules")
     ap.add_argument("--generic", action="store_true", help="a plain BACnet VAV controller, not a JACE")
+    ap.add_argument("--niagara", action="store_true",
+                    help="behave like a Niagara 4 export: its identity, multistate, write denial, slot-path names")
+    ap.add_argument("--niagara-no-export", action="store_true",
+                    help="--niagara with the BACnet licence's export attribute off: only the Device object is exported")
     ap.add_argument("--vendor-id", type=int, help="BACnet vendor identifier to report (vendor bolt-on tests)")
     ap.add_argument("--vendor-name", help="vendor-name to report")
     ap.add_argument("--model", help="model-name to report")
     ap.add_argument("--firmware", help="firmware-revision and application-software-version to report")
     ap.add_argument("--quiet", action="store_true")
     args = ap.parse_args()
+    args.niagara = args.niagara or args.niagara_no_export
 
     import BAC0
 
@@ -359,6 +477,12 @@ async def _serve() -> None:
     else:
         dev.vendorName, dev.modelName = "Tridium (simulated)", "SimJACE"
         dev.applicationSoftwareVersion = dev.firmwareRevision = "4.14.0.162"
+    if args.niagara:
+        ident = NIAGARA_IDENTITY
+        dev.vendorIdentifier, dev.vendorName, dev.modelName = ident["vendor_id"], ident["vendor_name"], ident["model"]
+        dev.firmwareRevision, dev.applicationSoftwareVersion = ident["firmware"], ident["software"]
+        dev.maxApduLengthAccepted = ident["max_apdu"]
+        dev.segmentationSupported = "segmentedBoth"
     if args.vendor_id is not None:
         dev.vendorIdentifier = args.vendor_id
     if args.vendor_name:
@@ -371,19 +495,28 @@ async def _serve() -> None:
         points = GENERIC_POINTS
     else:
         points = POINTS + (EXTRA_POINTS if args.extras else [])
-    objects = build_objects(points)
+    if args.niagara_no_export:
+        # Guide, topic "Limits imposed by the BACnet licenses": with the licence's export attribute false only
+        # the Device object is exported (every descriptor is in fault, "Server capability not licensed").
+        objects = []
+        for extra_obj in [o for o in app.objectIdentifier.values() if o is not dev]:  # BAC0's Network Port object
+            app.delete_object(extra_obj)
+    elif args.niagara:
+        objects = build_objects(NIAGARA_HEALTH) + build_niagara_objects()
+    else:
+        objects = build_objects(points)
     for obj, *_ in objects:
         app.add_object(obj)
     schedules = build_schedules(app) if args.extras and not args.generic else []
     by_name = {obj.objectName: obj for obj, *_ in objects}
     store: dict = {}
     logs: dict = {}
-    if not args.no_histories and not args.generic:
+    if not args.no_histories and not args.generic and not args.niagara:
         from zoneinfo import ZoneInfo
 
         store = build_histories(time.time())
         logs = install_histories(app, ZoneInfo(args.tz), store)
-    print(f"Simulated {'controller' if args.generic else 'JACE'} up: {args.ip.split('/')[0]}:{args.port}, "
+    print(f"Simulated {'controller' if args.generic else 'Niagara station' if args.niagara else 'JACE'} up: {args.ip.split('/')[0]}:{args.port}, "
           f"device {args.instance}, {len(objects)} points, {len(logs)} histories, {len(schedules)} schedules", flush=True)
 
     sat = by_name.get("AHU1_SAT")

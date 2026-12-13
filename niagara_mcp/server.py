@@ -190,7 +190,8 @@ def _point(conn: sqlite3.Connection, ref: Any) -> sqlite3.Row:
     try:
         return db.resolve_point(conn, ref)
     except db.PointNotFound as exc:
-        raise ToolError(str(exc)) from None
+        hint = db.export_warning(conn)
+        raise ToolError(f"{exc} {hint}" if hint else str(exc)) from None
 
 
 def _stale_after() -> float:
@@ -389,6 +390,8 @@ def list_points(name_filter: str = "", equip: str = "", include_excluded: bool =
                 item["description"] = r["description"]
             v = _value(r, r)
             item["value"] = v.get("value")
+            if v.get("state"):  # multistate and binary: the station's state text
+                item["state"] = v["state"]
             if v.get("units"):
                 item["units"] = v["units"]
             if v.get("status_flags"):
@@ -401,6 +404,9 @@ def list_points(name_filter: str = "", equip: str = "", include_excluded: bool =
                 item["stale"] = True
             points.append(item)
         out: dict[str, Any] = {"count": len(points), "total_matching": total, "points": points}
+        hint = db.export_warning(conn)
+        if hint and not total:
+            out["export_warning"] = hint
         health = _poller_health(conn)
         if not health["running"]:
             out["warning"] = "The poller is not running; these are the last stored values."
@@ -520,6 +526,8 @@ def get_station_health() -> dict:
             out[key] = item
         if "heap_used_mb" in raw and raw.get("heap_max_mb"):
             out["heap_used_pct"] = round(100.0 * raw["heap_used_mb"] / raw["heap_max_mb"], 1)
+        if db.export_warning(conn):
+            out["export_warning"] = db.export_warning(conn)
         if missing:
             out["not_available"] = missing
             out["note"] = ("These health points are not in the BACnet export table (or have not been polled yet). "
@@ -777,6 +785,8 @@ def poller_status() -> dict:
         out["station_history_rows"] = conn.execute("SELECT COUNT(*) AS n FROM station_history").fetchone()["n"]
         out["active_overrides"] = conn.execute("SELECT COUNT(*) AS n FROM active_overrides").fetchone()["n"]
         out["database"] = str(CFG.db_path)
+        if db.export_warning(conn):
+            out["export_warning"] = db.export_warning(conn)
         if not out["running"]:
             out["note"] = "The poller is not running. Start run_poller.bat or the scheduled task on the laptop."
         return out
@@ -788,6 +798,8 @@ async def refresh_points() -> dict:
     result = await _command("discover", timeout=120)
     out = {"discovery": {k: result.get(k) for k in ("objects", "added", "changed", "removed")},
            "tagger": result.get("tagger")}
+    if result.get("warning"):
+        out["export_warning"] = result["warning"]
     if result.get("histories") is not None:
         out["histories"] = result["histories"]
         if result["histories"].get("added"):
@@ -834,6 +846,9 @@ async def propose_override(point: str, value: float | bool | str, reason: str) -
         "allowed_range": ([entry["min"], entry["max"]] if entry.get("min") is not None else None),
         "reason": reason.strip(),
     }
+    if overrides.state_name(p, val):  # multistate: show the state's name beside its number
+        preview["new_state"] = overrides.state_name(p, val)
+        preview["current_state"] = overrides.state_name(p, snap.get("value"))
     warnings = []
     if active is not None and active < prio:
         warnings.append(
@@ -913,6 +928,8 @@ async def confirm_override(token: str) -> dict:
         "reason": row["reason"],
         "reminder": "This override stays until release_override is called.",
     }
+    if overrides.state_name(p, result.get("new_value")):
+        out["state_now"] = overrides.state_name(p, result.get("new_value"))
     if not result.get("in_control"):
         out["status"] = "WRITTEN, but not in control"
         out["warning"] = (f"Priority {result.get('active_priority')} outranks priority {prio}, so the present value "
