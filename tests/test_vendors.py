@@ -17,13 +17,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
 os.chdir(ROOT)
 
-import vendor_common  # noqa: E402
-import vendors  # noqa: E402
-from config import DEFAULTS, Config, ConfigError, _deep_merge, validate  # noqa: E402
-from vendors import importers as vi  # noqa: E402
-from vendors.base import ApiError, CheckContext, HealthPoint, HttpApi, ProductLine, VendorProfile  # noqa: E402
+from niagara_mcp import vendor_common  # noqa: E402
+from niagara_mcp import vendors  # noqa: E402
+from niagara_mcp.config import DEFAULTS, Config, ConfigError, _deep_merge, validate  # noqa: E402
+from niagara_mcp.vendors import importers as vi  # noqa: E402
+from niagara_mcp.vendors.base import ApiError, CheckContext, HealthPoint, HttpApi, ProductLine, VendorProfile  # noqa: E402
 
 FAILS: list[str] = []
 
@@ -291,7 +292,7 @@ def t_tagging_extras() -> None:
               "no match: nothing added")
         check(vendors.tagging_extras(cfg_with(vendors={"enabled": "none"}), {"vendor_id": 4242})["abbrev"] == {},
               "disabled: nothing added")
-        import tagger
+        from niagara_mcp import tagger
 
         check(tagger._exclusion(cfg_with(), "Diag_CPU", x["exclude"]) == "controller diagnostic", "exclusion applies")
     finally:
@@ -390,7 +391,7 @@ def t_http() -> None:
             check(exc.kind == "tls" and "ca_file" in exc.message, "TLS failure gives the certificate hint", exc.message)
         import re as _re
 
-        for mod in (ROOT / "vendors").glob("*.py"):
+        for mod in (ROOT / "niagara_mcp" / "vendors").glob("*.py"):
             if mod.name == "base.py":
                 continue
             text = mod.read_text(encoding="utf-8")
@@ -659,7 +660,7 @@ def t_alc_trane() -> None:
     import sqlite3
     from types import SimpleNamespace
 
-    from poller import Poller
+    from niagara_mcp.poller import Poller
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
@@ -696,7 +697,7 @@ def t_alc_trane() -> None:
     for m in ("SE8350", "SE7600", "800", "210e", "OPNSENSE"):
         check(not any(d["id"] in ("alc", "trane") for d in vendors.detect({"model": m})), f"{m} alone is not ALC or Trane")
     # review fixes
-    from vendors.base import version_tuple
+    from niagara_mcp.vendors.base import version_tuple
     check(version_tuple("MACH-Pro2 8.26.3") == (8, 26, 3) and version_tuple("R1.2.0.9") == (1, 2, 0, 9)
           and version_tuple("7") == (7,), "version parsing prefers the dotted number")
     for info in ({"vendor_id": 500, "model": "UC600"}, {"vendor_id": 500, "model": "TEC"}, {"vendor_id": 500, "model": "MPA"},
@@ -800,7 +801,7 @@ def t_api_actions() -> None:
 # ------------------------------------------------------------------ field tools
 def t_fieldtools() -> None:
     print("field tools")
-    import fieldtools as ft
+    from niagara_mcp import fieldtools as ft
 
     rows = [
         {"id": 1, "name": "AHU1_SAT_SP", "object_type": "analog-value", "units": "degrees-celsius",
@@ -915,7 +916,7 @@ def t_fieldtools() -> None:
 
 def t_hints_compat() -> None:
     print("application name hints and compatibility rules")
-    from vendors.base import CompatRule, compat_hits, version_tuple
+    from niagara_mcp.vendors.base import CompatRule, compat_hits, version_tuple
 
     check(version_tuple("4.14.0.162") == (4, 14, 0, 162) and version_tuple("R1.1.0.0") == (1, 1, 0, 0)
           and version_tuple("v2") == (2,) and version_tuple("") is None, "version parsing")
@@ -929,7 +930,7 @@ def t_hints_compat() -> None:
 
     check(vendors.hint_key("AV115 S3 Space Temperature") == vendors.hint_key("S3_Space_Temperature") ==
           "s3 space temperature", "names fold spaces, underscores and a leading object id")
-    import tagger as _tg
+    from niagara_mcp import tagger as _tg
 
     ab = _tg.load_abbrev(None)
     weak = []
@@ -967,8 +968,8 @@ def t_hints_compat() -> None:
               "hints only when the product line is detected")
         import sqlite3
 
-        import db
-        import tagger
+        from niagara_mcp import db
+        from niagara_mcp import tagger
 
         conn = sqlite3.connect(":memory:", isolation_level=None)
         conn.row_factory = sqlite3.Row

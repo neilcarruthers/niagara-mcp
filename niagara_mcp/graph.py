@@ -14,8 +14,8 @@ import sqlite3
 from collections import deque
 from typing import Any
 
-import db
-from tagger import EQUIP_DEFS, norm_key, split_equip, tokenize, unit_symbol
+from . import db
+from .tagger import EQUIP_DEFS, norm_key, split_equip, tokenize, unit_symbol
 
 # relations stored in one direction; inverses are flipped on load
 PREDICATES = ("feeds", "hasPart", "hasPoint", "hasLocation")

@@ -9,8 +9,8 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-import db
-from tagger import DEVICES, FUNCTIONS, NON_SEMANTIC, QUANTITIES, unit_quantity, unit_symbol
+from . import db
+from .tagger import DEVICES, FUNCTIONS, NON_SEMANTIC, QUANTITIES, unit_quantity, unit_symbol
 
 # Brick classes too vague to count as a classification
 GENERIC_BRICK = {"Point", "Sensor", "Setpoint", "Command", "Status", "Alarm", "Parameter", "Equipment"}

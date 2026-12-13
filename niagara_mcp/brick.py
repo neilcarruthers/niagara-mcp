@@ -15,9 +15,9 @@ import re
 import sqlite3
 from typing import Any
 
-import db
-from quality import GENERIC_BRICK
-from tagger import EQUIP_DEFS
+from . import db
+from .quality import GENERIC_BRICK
+from .tagger import EQUIP_DEFS
 
 BRICK_VERSION = "1.5"
 

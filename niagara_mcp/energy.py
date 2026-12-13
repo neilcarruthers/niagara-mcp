@@ -42,7 +42,7 @@ import statistics
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-import db
+from . import db
 
 DEFAULTS: dict[str, Any] = {
     "occupied_days": [0, 1, 2, 3, 4],  # Monday = 0

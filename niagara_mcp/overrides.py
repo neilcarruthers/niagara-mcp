@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from config import MIN_WRITE_PRIORITY, Config
+from .config import MIN_WRITE_PRIORITY, Config
 
 ANALOG = {"analog-input", "analog-output", "analog-value"}
 BINARY = {"binary-input", "binary-output", "binary-value"}

@@ -1,6 +1,6 @@
 """Configuration loading for niagara-mcp.
 
-One YAML file (config.yaml next to this module, or the path in the
+One YAML file (config.yaml in the niagara-mcp home folder, see paths.py, or the path in the
 NIAGARA_MCP_CONFIG environment variable) is shared by the poller, the MCP
 server and the command-line tools.
 
@@ -27,7 +27,7 @@ from typing import Any
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent
+from . import paths
 
 # Priorities 1-7 are life safety / critical equipment. This floor is enforced in
 # code and cannot be lowered from config.yaml.
@@ -181,7 +181,7 @@ DEFAULTS: dict[str, Any] = {
         "temp_c_range": [-45.0, 130.0],
         "humidity_range": [0.0, 100.0],
     },
-    # Vendor bolt-ons (vendors/): auto uses the ones whose devices answer; none; or a list of ids
+    # Vendor bolt-ons (niagara_mcp/vendors/): auto uses the ones whose devices answer; none; or a list of ids
     "vendors": {"enabled": "auto"},
     "tagging": {
         # Points matching these patterns are resolved as excluded, with the
@@ -223,7 +223,9 @@ class Config:
     def __init__(self, data: dict, path: Path, station: str = "default"):
         self.data = data
         self.path = path
-        self.root = path.parent
+        # relative paths (data/, logs/ ...) sit beside the config file; a config shipped inside the package
+        # (config.sim.yaml, config.multi.yaml) keeps its data in the home folder instead
+        self.root = paths.home() if paths.is_bundled_config(path) else path.parent
         self.station = station
 
     def __getitem__(self, key: str) -> Any:
@@ -290,15 +292,14 @@ class Config:
 
 
 def config_path() -> Path:
-    env = os.environ.get("NIAGARA_MCP_CONFIG")
-    return Path(env).resolve() if env else ROOT / "config.yaml"
+    return paths.default_config_path()
 
 
 def _read_raw(p: Path) -> dict:
     if not p.exists():
         raise ConfigError(
-            f"Config file not found: {p}. Copy config.example.yaml to config.yaml "
-            "and fill in the JACE address."
+            f"Config file not found: {p}. Run niagara-mcp-setup init "
+            "(or python niagara_setup.py init in a git clone) to create it."
         )
     with open(p, "r", encoding="utf-8") as fh:
         raw = yaml.safe_load(fh) or {}
@@ -350,7 +351,7 @@ def _station_data(raw: dict, name: str, index: int) -> dict:
 
 def station_names(path: str | os.PathLike | None = None) -> list[str]:
     """Station names in the config file, in file order (['default'] for a one-station file)."""
-    p = Path(path).resolve() if path else config_path()
+    p = paths.resolve_config(path)
     raw = _read_raw(p)
     stations = raw.get("stations")
     return list(stations) if stations else ["default"]
@@ -358,7 +359,7 @@ def station_names(path: str | os.PathLike | None = None) -> list[str]:
 
 def load_stations(path: str | os.PathLike | None = None) -> dict[str, Config]:
     """Every station in the config file, validated together."""
-    p = Path(path).resolve() if path else config_path()
+    p = paths.resolve_config(path)
     raw = _read_raw(p)
     stations = raw.get("stations")
     if stations is None:
@@ -449,7 +450,7 @@ def validate(cfg: Config) -> None:
     cur = str((cfg.data.get("energy") or {}).get("currency") or "CAD")
     if not re.fullmatch(r"[A-Za-z]{3}", cur):
         raise ConfigError(f"{_where(cfg)}energy.currency must be a three-letter currency code such as CAD or USD")
-    import vendors
+    from . import vendors
 
     problem = vendors.validate(cfg)
     if problem:

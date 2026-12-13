@@ -91,7 +91,7 @@ energy:
   rate_per_klb_steam: null            # per 1000 lb
   currency: CAD                       # or USD (any three-letter code)
 
-# Vendor bolt-ons (vendors/): Honeywell, JCI Facility Explorer, KMC, Distech, iSMA, Phoenix Contact.
+# Vendor bolt-ons (niagara_mcp/vendors/): Honeywell, JCI Facility Explorer, KMC, Distech, iSMA, Phoenix Contact.
 # auto turns on the ones whose controller answers (by BACnet vendor ID, vendor name or model);
 # none turns them all off; or list them: [distech, kmc].
 vendors:

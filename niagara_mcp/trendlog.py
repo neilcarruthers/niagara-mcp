@@ -148,7 +148,7 @@ def match_point(log_name: str, points: Iterable[tuple[int, str]]) -> tuple[int, 
 
 def link_all(conn, device_instance: int | None = None) -> dict:
     """Link every trend log to its point. Manual links are left alone."""
-    import db
+    from . import db
 
     points = [(r["id"], r["name"]) for r in conn.execute("SELECT id, name FROM points WHERE present=1")]
     linked = unlinked = 0

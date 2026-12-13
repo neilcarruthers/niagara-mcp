@@ -3,7 +3,7 @@
     python tests/test_s223.py
 
 SHACL validation runs when the 223P ontology is found (env NIAGARA_MCP_223P_ONTOLOGY,
-then ontology/223p.ttl in the repo (python s223.py fetch downloads it)); it takes a few minutes.
+then ontology/223p.ttl in the repo (python -m niagara_mcp.s223 fetch downloads it)); it takes a few minutes.
 """
 
 from __future__ import annotations
@@ -16,13 +16,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
 os.chdir(ROOT)
 
 from rdflib import RDF, RDFS, Literal  # noqa: E402
 
-import db  # noqa: E402
-import s223  # noqa: E402
-from s223 import BACNET, QK, QUDT, S223, UNIT  # noqa: E402
+from niagara_mcp import db  # noqa: E402
+from niagara_mcp import s223  # noqa: E402
+from niagara_mcp.s223 import BACNET, QK, QUDT, S223, UNIT  # noqa: E402
 
 FAILS: list[str] = []
 

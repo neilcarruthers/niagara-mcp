@@ -15,10 +15,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import brick
-import db
-import quality
-from tagger import unit_symbol
+from . import brick
+from . import db
+from . import quality
+from .tagger import unit_symbol
 
 # BACnet units -> QUDT unit local names, for brick:hasUnit
 QUDT_UNITS = {
@@ -159,7 +159,7 @@ def build_brick_graph(conn: sqlite3.Connection, cfg):
     ent_kind: dict[str, str] = {}
     relations = 0
     try:
-        import graph as graphmod
+        from . import graph as graphmod
 
         for ent in conn.execute("SELECT * FROM entities WHERE status='approved'"):
             ent_kind[ent["id"]] = ent["kind"]
@@ -228,8 +228,8 @@ def export_brick(conn: sqlite3.Connection, cfg, validate: bool = True) -> dict:
 
 def export_s223(conn: sqlite3.Connection, cfg) -> dict:
     """ASHRAE 223P model as Turtle. Validation is slow (minutes), so it runs from the command line:
-    python s223.py validate <file>."""
-    import s223
+    python -m niagara_mcp.s223 validate <file>."""
+    from . import s223
 
     cov = quality.coverage(conn)
     st = conn.execute("SELECT device_instance FROM poller_status WHERE id=1").fetchone()
@@ -238,7 +238,7 @@ def export_s223(conn: sqlite3.Connection, cfg) -> dict:
     result = s223.export(conn, path, base_uri=f"urn:niagara-mcp:{cfg['site']['id']}#", site_name=cfg["site"]["name"],
                          device_instance=inst, write_priority=cfg.write_priority)
     result["complete"] = cov["complete"]
-    result["validate_with"] = f"python s223.py validate \"{path}\"  (downloads the 223P ontology on first use)"
+    result["validate_with"] = f"niagara-mcp-s223 validate \"{path}\"  (downloads the 223P ontology on first use)"
     return result
 
 

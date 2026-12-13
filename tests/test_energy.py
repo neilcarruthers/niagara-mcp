@@ -14,10 +14,11 @@ from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
 os.chdir(ROOT)
 
-import db  # noqa: E402
-import energy  # noqa: E402
+from niagara_mcp import db  # noqa: E402
+from niagara_mcp import energy  # noqa: E402
 
 FAILS: list[str] = []
 

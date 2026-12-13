@@ -17,12 +17,11 @@ import importlib
 import os
 import pkgutil
 import re
-from pathlib import Path
+from importlib import resources
 from typing import Any
 
 from .base import ApiError, CheckContext, Finding, HttpApi, ProductLine, VendorProfile
 
-GUIDES = Path(__file__).resolve().parent / "guides"
 _REGISTRY: dict[str, VendorProfile] | None = None
 
 
@@ -31,7 +30,7 @@ def registry() -> dict[str, VendorProfile]:
     global _REGISTRY
     if _REGISTRY is None:
         found: dict[str, VendorProfile] = {}
-        for mod in pkgutil.iter_modules([str(Path(__file__).parent)]):
+        for mod in pkgutil.iter_modules(__path__):
             if mod.name.startswith("_") or mod.name in ("base", "importers"):
                 continue
             module = importlib.import_module(f"{__name__}.{mod.name}")
@@ -187,8 +186,8 @@ def api_client(cfg: Any, prof: VendorProfile) -> HttpApi:
 
 def guide_sections(vendor_id: str) -> dict[str, str]:
     """The vendor guide split by '## ' headings: {title: text}."""
-    path = GUIDES / f"{vendor_id}.md"
-    if not path.exists():
+    path = resources.files(__name__).joinpath("guides", f"{vendor_id}.md")
+    if not path.is_file():
         return {}
     text = path.read_text(encoding="utf-8")
     parts = re.split(r"(?m)^## ", text)

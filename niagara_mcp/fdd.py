@@ -19,7 +19,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
-import db
+from . import db
 
 DEFAULTS: dict[str, Any] = {
     "window_hours": 24,
