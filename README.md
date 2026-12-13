@@ -39,7 +39,7 @@ Do these in order. Each step proves one layer before the next depends on it.
 - BacnetNetwork enabled on UDP 47808, with a Local Device instance.
 - Export table: your real points, the health AVs (`Sys_CPU_Pct`, `Sys_Heap_Used_MB`, `Sys_Heap_Max_MB`, `Sys_Mem_Free_MB`), and the two test points `MCP_Test_SP` and `MCP_Test_Cmd` exported as **commandable** AV and BV.
 - BACnet has no megabyte unit, so the heap and memory AVs arrive with no units. That is expected.
-- Give each writable point (`MCP_Test_SP`, `MCP_Test_Cmd`) a real **Fallback** value, not null. BACnet's Relinquish_Default cannot be null, so a null fallback puts the export descriptor in `{fault}`. (Found on a 4.14 bench station; Tridium's public documentation does not say it.)
+- Give each writable point (`MCP_Test_SP`, `MCP_Test_Cmd`) a real **Fallback** value, not null. BACnet's Relinquish_Default cannot be null, so a null fallback puts the export descriptor in `{fault}`. (Found on a 4.14 bench station; the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet) does not mention it.)
 - Export the two test points with the **Prioritized** descriptors (Bacnet Analog/Binary Value Prioritized Descriptor) and set **BACnet Writable** to 8. Real and health points use plain read-only descriptors.
 - Set short **Object Names** in the export table. Left at the default, a station can export the whole slot path (`Drivers.BacnetNetwork.<device>.points.<point>`); niagara-mcp copes, but the names are what Claude and the tagger read.
 - Check that units come through. On a real 4.14 station, energy (kWh) and frequency (Hz) points exported as `no-units` until the units were set on the points' facets; the tagger flags such points for review.
@@ -51,7 +51,7 @@ Do these in order. Each step proves one layer before the next depends on it.
 3. **Role:** a role such as `BACnet_MCP` with operator read and write on your write category; Super User off.
 4. **Category on the points:** a new category in CategoryService (duplicate one and give it an unused index; never rename an existing category), ticked on the folder holding the writable points with Inherit off.
 
-Documented by Tridium (NiagaraAX BACnet Guide, 2014, and a Schneider KB article quoting it): the user is named `BACnet`, it is created with no permissions, and the writable descriptor needs the priority ticked. The role and category checks (the N4 permission model) are what was found on a 4.14 bench station; the public guide I could read predates them.
+Documented in the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet), topic "Configuring exported objects for write": the driver creates a user named `BACnet` with no permissions, writes (including actions, files and histories) need write permissions for that user on the points' category (its example grants operator write on the Admin category), the point must be BACnet Writable at the priority used, and the `BACnet` user should get a non-blank password. Putting the categories on the export descriptor itself, and using a dedicated role and category, is what a 4.14 bench station needed; the guide does not cover it.
 
 To find which check fails, tick Super User on the role for a moment: if the write then works, a category or the role is wrong; if it is still refused, the priority is not in BACnet Writable. Untick Super User afterwards.
 
@@ -323,15 +323,15 @@ On every poll the poller checks each point's BACnet status flags. A point whose 
 - what is in alarm now
 - with `active_only=false`, the history: start, clear, duration and value
 
-Niagara sets `in-alarm` on an exported point whose component has an alarm extension in alarm. Points without alarm extensions never alarm here. (Tridium's guide documents the second half. The first half, an alarm extension in alarm showing up as `in-alarm` on the export, is expected but was not found stated for export; check it on a bench station.)
+Niagara sets `in-alarm` on an exported point whose component has an alarm extension in alarm. Points without alarm extensions never alarm here. (the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet) documents the second half. The first half, an alarm extension in alarm showing up as `in-alarm` on the export, is expected but not stated; check it on a bench station.)
 
-From Tridium's AX-era guide: only one alarm extension per exported point is honoured, a StatusAlarmExt is not exported as intrinsic alarming, and exported Schedule and Calendar objects are not alarmable, so an alarm on a schedule never shows up here.
+From the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet) (alarm export prerequisites): only exported input, output and value objects alarm, the alarm extension must match the BACnet algorithm (for example an OutOfRangeAlarmExt on an analog point; a StatusAlarmExt is not supported), only one alarm extension per exported point is honoured, each alarm class used must be exported as a Notification Class, and Schedule and Calendar components cannot export alarms, so an alarm on a schedule never shows up here. From 4.14 the analog descriptors also expose fault high and low limits.
 
 An alarm that clears and comes back within two minutes is kept as one alarm, with a flap count. This stops a flickering point from filling the list. The two minutes are set by `alarms.flap_window_s`.
 
 ## Schedules
 
-BACnet Schedule objects in the export table are read at each discovery. In Workbench, export BooleanSchedule / NumericSchedule components as Schedule objects, through the **Export Table** (the Bacnet Export Manager), not the Bacnet Schedule Export Manager, which is the client-side feature that writes a Niagara schedule into someone else's device. EnumSchedule and StringSchedule export as Schedule objects too, and a CalendarSchedule exports as a Calendar. A TriggerSchedule cannot be exported. Enum facet ranges must start at 1, or the point does not export (all from Tridium's AX-era guide).
+BACnet Schedule objects in the export table are read at each discovery. In Workbench, export BooleanSchedule / NumericSchedule components as Schedule objects, through the **Export Table** (the Bacnet Export Manager), not the Bacnet Schedule Export Manager, which is the client-side feature that writes a Niagara schedule into someone else's device. EnumSchedule and StringSchedule export as Schedule objects too, and a CalendarSchedule exports as a Calendar. A TriggerSchedule cannot be exported. An exported enum point's range must start at 1 and have no gaps, or the object does not export at all. An exported Schedule's Priority_For_Writing defaults to 16 (all from the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet); whether a station accepts a whole 7-day Weekly_Schedule write is not stated, so that stays a bench test).
 
 - `list_schedules` and `get_schedule` show the weekly program, Monday to Sunday.
 - `propose_schedule_change` and `confirm_schedule_change` change one day at a time. They work like overrides: two steps, allowlisted under `writes.schedules`, optional allowed values, audited.
@@ -478,7 +478,7 @@ To check from the command line before involving the poller:
 How the copy works:
 
 - New histories start copying as soon as discovery finds them, 18 records per request, one request at a time. After that each history costs one request every 5 minutes.
-- The first page is read by position and the rest by time, the two methods every Niagara history export answers. Sequence numbers are not used, because a standard history export does not provide them. Only a history created through a BacnetTrendLogExt also answers by sequence number (Tridium's AX-era guide); this tool does not use that. Trend Log Multiple is not exported by Niagara, and the poller does not need it.
+- The first page is read by position and the rest by time, the two methods every Niagara history export answers. Sequence numbers are not used, because a standard history export does not provide them. Only a history created through a BacnetTrendLogExt also answers by sequence number and includes log events (the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet), topic "History export"); this tool does not use that. Trend Log Multiple is not exported by Niagara, and the poller does not need it.
 - A history is linked to its point by the reference the station gives, else by name. `list_histories` shows the links, and `link_history` sets one by hand.
 - `get_history` uses the station's history when the window starts before the poller's samples do, and says which source it used. `source="station"` or `source="poller"` forces one.
 - Trend log timestamps are the station's local time with no zone attached. They are converted with `site.tz` in `config.yaml`, which must be the station's time zone. `list_histories` warns when the station clock and the laptop disagree by more than two minutes. Time zone rules do change (Alberta, for example, stopped changing clocks in November 2026 and stays at UTC-6). A station or laptop with older zone rules reads an hour off until its zone data is updated.
@@ -588,7 +588,7 @@ Run `doctor.bat` first: it checks each of these and names the fix.
 | Claude says the poller is not running | Start `run_poller.bat` or the scheduled task. Check `logs\poller.log`. |
 | Server missing in Claude Desktop | Run `niagara_setup.py register`, then quit and reopen Claude Desktop fully. Check `%APPDATA%\Claude\logs\mcp-server-niagara-bacnet.log`. Paths in the config must be absolute with doubled backslashes. |
 | Values marked `stale` | The poller is stopped, the JACE is offline, or the laptop slept. |
-| `histories` lists nothing | The histories were added in the wrong view. They must be added in the Bacnet Niagara Log Export Manager view of the Export Table. If the BACnet licence's `export` attribute is false, nothing but the Device object is exported (Tridium's guide); the descriptor then goes into fault, so read its **Fault Cause**. Earlier versions of this table quoted "Server capability not licensed" as the text; that wording is unconfirmed (not in any public document read). |
+| `histories` lists nothing | The histories were added in the wrong view. They must be added in the Bacnet Niagara Log Export Manager view of the Export Table. If the BACnet licence's `export` attribute is false, nothing but the Device object is exported and every descriptor goes into fault with the Fault Cause "Server capability not licensed" (the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet), topic "Limits imposed by the BACnet licenses"). |
 | A history shows `error:` in `list_histories` | The message is the station's own. Check the descriptor's status in the Export Table, then `bacnet_client.py history NAME` to see the raw reply. |
 | History times are an hour out | The station's time zone or clock differs from `site.tz`. Fix whichever is wrong; records already copied keep the times they were stored with. |
 

@@ -7,54 +7,123 @@ Research: 2026-12, see guides/phoenix.md.
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 from .base import ApiAction, ApiError, Finding, HttpApi, ProductLine, VendorProfile
 
 PXC = "/_pxc_api"
+API_VERSION = "v1.2"  # one version for auth, sessions and data; the docs disagree on v1.1 / v1.2 (guide)
+MAX_PATHS = 200  # this bolt-on's own cap per read (no limit is documented): split bigger reads into several calls
+# one variable path; inside [...] the documented array syntax allows e.g. Arr[2; 4; 6-8]
+_PATH_RE = re.compile(r"(?:[\w./-]|\[[\d\s;,-]{1,60}\]){1,200}")
+_SESSION_TIMEOUT_MS = 300_000
 
 
-def _plcnext_token(api: HttpApi) -> str:
+def _version(api: HttpApi) -> str:
+    """vendors.phoenix.api.api_version in config.yaml (e.g. v1.1) overrides the default for every PLCnext call."""
+    v = str(api.options.get("api_version") or API_VERSION)
+    if not re.fullmatch(r"v\d{1,2}\.\d{1,2}", v):
+        raise ApiError("config", f"api_version: {v!r} is not valid; use e.g. v1.2")
+    return v
+
+
+def _login(api: HttpApi, ver: str) -> tuple[str, float | None]:
     """PLCnext REST login: auth-token then access-token (two POSTs to /auth only; nothing on the PLC changes).
 
     The Info Center documents this flow as available from firmware 2026.0 LTS; older firmware is unverified
     (2020/2021 forum traces show the same v1.2 calls). The auth code is bound to the caller's IP and short-lived.
+    Returns the token and, when the controller says (expires_in), the time it runs out.
     """
     if api.user is None:
         raise ApiError("config", "PLCnext needs user_env and password_env naming a PLCnext (WBM) user's login.")
 
     def post(path: str, body: dict) -> dict:
         try:
-            out = api.login_post(PXC + "/v1.2/auth/" + path, body)
+            out = api.login_post(f"{PXC}/{ver}/auth/{path}", body)
         except ApiError as exc:
             if exc.kind == "auth":
-                raise ApiError("auth", "PLCnext login refused. Check the user and its password.") from None
+                raise ApiError("auth", "PLCnext login refused. Check the user and its password. "
+                                       + exc.message.partition("Server said:")[2].strip(), status=exc.status,
+                               reason=exc.reason) from None
             raise
         return out if isinstance(out, dict) else {}
 
     code = post("auth-token", {"scope": "variables"}).get("code")
     if not code:
         raise ApiError("auth", "PLCnext did not return an authorization code.")
-    tok = post("access-token", {"code": code, "grant_type": "authorization_code", "username": api.user,
-                                "password": api.password or ""}).get("access_token")
+    out = post("access-token", {"code": code, "grant_type": "authorization_code", "username": api.user,
+                                "password": api.password or ""})
+    tok = out.get("access_token")
     if not tok:
         raise ApiError("auth", "PLCnext did not return an access token.")
-    return str(tok)
+    exp = out.get("expires_in")
+    return str(tok), (time.monotonic() + float(exp) - 5 if isinstance(exp, (int, float)) and exp > 5 else None)
+
+
+def _open_session(api: HttpApi, ver: str) -> tuple[str, float]:
+    """POST /sessions (form body stationID, timeout in ms), as in Phoenix staff's working traces. The reply is
+    read for a session id whatever its shape (JSON field or bare text), since the docs do not print it."""
+    station = str(api.options.get("station_id") or "niagara-mcp")
+    if not re.fullmatch(r"[\w.-]{1,40}", station):
+        raise ApiError("config", "station_id: letters, digits, '.', '_' or '-' only")
+    ms = int(api.options.get("session_timeout_ms") or _SESSION_TIMEOUT_MS)
+    out = api.login_post(f"{PXC}/{ver}/sessions", {"stationID": station, "timeout": ms}, form=True, bearer=True)
+    sid = None
+    if isinstance(out, dict):
+        sid = next((out[k] for k in ("sessionID", "SessionID", "sessionId", "id") if out.get(k)), None)
+    elif isinstance(out, (str, int)):
+        sid = str(out).strip().strip('"')
+    if not sid or not re.fullmatch(r"[\w.-]{1,200}", str(sid)):
+        raise ApiError("http", "PLCnext opened a session but returned no session id this bolt-on understands.")
+    return str(sid), time.monotonic() + ms / 1000 - 5
 
 
 def _read_variables(api: HttpApi, params: dict) -> Any:
     paths = params.get("paths")
     if isinstance(paths, str):
         paths = [p.strip() for p in paths.split(",") if p.strip()]
-    if not paths or not all(isinstance(p, str) and re.fullmatch(r"[\w./\[\]-]{1,200}", p) for p in paths):
-        raise ApiError("params", "paths: a list of HMI-flagged variable names, e.g. ['Main.AHU1.SAT']")
+    if not paths or not all(isinstance(p, str) and _PATH_RE.fullmatch(p) for p in paths):
+        raise ApiError("params", "paths: a list of HMI-flagged variable names, e.g. ['Main.AHU1.SAT'] "
+                                 "(array elements as Arr[2; 4; 6-8])")
+    if len(paths) > MAX_PATHS:
+        raise ApiError("params", f"paths: {len(paths)} given, at most {MAX_PATHS} per call; split them into several "
+                                 "calls.")
     prefix = str(params.get("prefix") or "Arp.Plc.Eclr/")
     if not re.fullmatch(r"[\w./-]{1,100}", prefix):
         raise ApiError("params", "prefix: e.g. 'Arp.Plc.Eclr/'")
-    api.token = _plcnext_token(api)
-    # Unversioned ("latest") data path, as the Info Center's Variables page shows it. Phoenix recommends pinning a
-    # version, but no document prints the versioned variables URL, so it is not guessed here. No sessionID is sent.
-    return api.get(PXC + "/api/variables", {"pathPrefix": prefix, "paths": ",".join(paths[:200])})
+    ver = _version(api)
+    query = {"pathPrefix": prefix, "paths": ",".join(paths)}
+    with api.lock:
+        st = api.state.setdefault("plcnext", {})
+        # Token and session are cached on the client; they are dropped when expires_in passes or on a 401.
+        for key, exp in (("token", "token_exp"), ("session", "session_exp")):
+            if st.get(exp) is not None and time.monotonic() >= st[exp]:
+                st.pop(key, None)
+        fresh = False
+        for _ in range(3):  # stale cached token -> log in again -> session -> done
+            if not st.get("token"):
+                st["token"], st["token_exp"] = _login(api, ver)
+                st.pop("session", None)
+                fresh = True
+            api.token = st["token"]
+            try:
+                q = {**query, "sessionID": st["session"]} if st.get("session") else query
+                return api.get(f"{PXC}/{ver}/variables", q)
+            except ApiError as exc:
+                wants_session = exc.status in (401, 403) or (exc.status == 400 and "session" in exc.message.lower())
+                if not wants_session:
+                    raise
+                if not fresh:  # maybe the cached token ran out: log in once more before blaming the session
+                    st.pop("token", None)
+                    continue
+                try:
+                    st["session"], st["session_exp"] = _open_session(api, ver)
+                except ApiError as sess_exc:
+                    raise ApiError(sess_exc.kind, f"{exc.message} Opening a read session to retry also failed: "
+                                                  f"{sess_exc.message}", status=sess_exc.status,
+                                   reason=sess_exc.reason or exc.reason) from None
+        raise ApiError("auth", "PLCnext still rejected the read after logging in and opening a session.")
 
 
 class Phoenix(VendorProfile):
@@ -92,9 +161,10 @@ class Phoenix(VendorProfile):
                                     "(default 'Arp.Plc.Eclr/', the documentation's example prefix, not a documented "
                                     "default). Follows the documented flow, not tested on a controller: the "
                                     "authentication flow is documented for firmware 2026.0 LTS and later, older "
-                                    "firmware is unverified. Reads the unversioned (latest) data path as the "
-                                    "Variables page shows it and sends no sessionID; a 401 invalid_token on older "
-                                    "firmware may mean it wants a session or a versioned path.",
+                                    "firmware is unverified. Reads the versioned data path (v1.2 by default, "
+                                    "api_version in config overrides) with the Bearer token; if the controller "
+                                    "answers 401/403, it opens a read session (POST /sessions) and retries once with "
+                                    "its sessionID. Token and session are cached between calls. Up to 200 paths.",
                   _read_variables, ("paths", "prefix"), status="LIKELY"),
     )
     sources = (

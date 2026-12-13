@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **README checked against the Niagara 4 BACnet Guide** shipped with Niagara 4.15 (docBacnet), replacing citations of the
+  AX-era guide: write permissions for the `BACnet` user, alarm export prerequisites (matching algorithm, one extension,
+  Notification Class per alarm class, no alarms from schedules), enum ranges starting at 1, history ReadRange by time and
+  index only (sequence needs a BacnetTrendLogExt), and the "Server capability not licensed" fault cause, now confirmed.
+- **PLCnext reads follow Phoenix staff's working trace.** `read_variables` now uses one API version (`v1.2`, or
+  `api_version` under `vendors.phoenix.api`) for login and data, reads `/_pxc_api/<ver>/variables`, and on a 401/403
+  opens a read session (`POST .../sessions`, the only added POST, creates a read handle and changes nothing) and retries
+  once with `sessionID`. The token and session are cached per station instead of logging in on every read. Array
+  paths (`Arr[2; 4; 6-8]`) are accepted and more than 200 paths is an error instead of a silent cut. Not tested on hardware.
+- **HTTP errors say more.** 400/401/403/408 replies include the controller's `WWW-Authenticate` and JSON
+  `error`/`reason`/`message`, and a 401 on a data call is no longer reported as a refused login.
+- **ECLYPSE session cookie is kept.** The HTTP client keeps a cookie jar per station, so `ECLYPSERESTSESSIONID` is reused
+  instead of opening a controller session on every call. `vendor_api` also reuses one client per station config.
 - **Checked against real captured BACnet traffic.** New `tests/test_real_apdus.py` (in CI) replays 39 real APDUs from the
   public captures at kargs.net/captures (fixtures in `tests/fixtures/real_apdus.json`, rebuilt by
   `tools/extract_real_apdus.py`) through the same client code the tools use, for schedules, trend-log ReadRange,
