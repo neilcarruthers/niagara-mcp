@@ -66,4 +66,10 @@ jobs:
       - name: Log in with GitHub OIDC
         run: ./mcp-publisher login github-oidc
       - name: Publish to the MCP Registry
-        run: ./mcp-publisher publish
+        # PyPI can take a minute to serve a new release; the registry reads its README to verify ownership.
+        run: |
+          for i in 1 2 3 4 5; do
+            ./mcp-publisher publish && exit 0
+            echo "Attempt $i failed; retrying in 60 s"; sleep 60
+          done
+          exit 1
