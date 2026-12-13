@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Docs: Model_Name `ENS-1` identified as Schneider's I/A Series G3 Enterprise Network Server (a Niagara AX supervisor), not a Distech product.
 - New `fox_hello` tool (Niagara stations, off by default: `fox: {enabled: true}`): sends the pre-login Fox hello and reports the station's licence brandId, Niagara build, station name, licence host ID, Java VM, OS and time zone; stored, shown in `device_inventory`, and a change of build, brand, host ID or name is recorded as an identity change. Never logs in.
 - Devices whose Vendor_Name was not read are listed by their registered ASHRAE name (`vendor_names.py`: the bolt-on vendors plus Trend, Lynxspring, ABB/Cylon/American Auto-Matrix, Saia-Burgess, Alerton, Novar/Honeywell, Viconics).
 - Honeywell bolt-on: a station reporting vendor 17 (or Vendor_Name Honeywell) with Model_Name `Niagara4 Station` (an Optimizer Advanced after HMI commissioning) matches the supervisor line; a vendor-36 Tridium station is not claimed.
