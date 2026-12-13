@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import textwrap
@@ -12,9 +13,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
 
-import config  # noqa: E402
-import schedules as sched  # noqa: E402
+from niagara_mcp import config  # noqa: E402
+from niagara_mcp import schedules as sched  # noqa: E402
 
 RESULTS: list[bool] = []
 
@@ -255,7 +257,7 @@ check(refused(lambda: sched.build_exception("2026-12-25", "", OFF, True, "enumer
 check(not sched.same_day([{"time": "07:00", "type": "real", "value": 1}], [{"time": "07:00", "type": "enumerated", "value": 1}])
       and not sched.same_day([{"time": "07:00:00.50", "type": "enumerated", "value": 1}], [{"time": "07:00", "type": "enumerated", "value": 1}]),
       "value types and hundredths of a second are compared")
-import bacnet_client as bc  # noqa: E402
+from niagara_mcp import bacnet_client as bc  # noqa: E402
 from bacpypes3.primitivedata import Date as _D  # noqa: E402
 
 check(bc._date_text(_D((255, 255, 255, 1))) == "*-*-* (mon)" and bc._date_text(_D((126, 12, 25, 255))) == "2026-12-25"
@@ -267,7 +269,7 @@ except bc.BacnetError:
     check(True, "a year that would wrap is never written")
 
 print("Alarms: flapping")
-import poller as poller_mod  # noqa: E402
+from niagara_mcp import poller as poller_mod  # noqa: E402
 
 pdir = Path(tempfile.mkdtemp())
 pc = config.load_config(write(f"""

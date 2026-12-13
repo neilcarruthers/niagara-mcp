@@ -5,18 +5,21 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .ruff_cache/
+build/
+dist/
+*.egg-info/
 
 # Site data: never commit these
-config.yaml
-data/
-logs/
+/config.yaml
+/data/
+/logs/
 *.db
 *.db-wal
 *.db-shm
-audit.log
+/audit.log
 audit.*.log
-reports/
-ontology/
+/reports/
+/ontology/
 .env
 *.env
 

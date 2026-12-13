@@ -17,7 +17,7 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
-import db
+from . import db
 
 # --------------------------------------------------------------- vocabulary
 # token -> concept atoms. Site-specific additions live in the abbrev table.
@@ -642,9 +642,9 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
     force=True re-runs the rules on everything except approved and manually
     excluded points (use after adding abbreviations or importing Niagara tags).
     """
-    import quality
+    from . import quality
 
-    import vendors
+    from . import vendors
 
     row = conn.execute("SELECT value FROM meta WHERE key='device_info'").fetchone()
     extras = vendors.tagging_extras(cfg, db.jl(row["value"]) if row else {})
@@ -738,7 +738,7 @@ def run(conn: sqlite3.Connection, cfg, point_ids: list[int] | None = None, force
             touched.append(point["id"])
     if touched:
         try:
-            import brick
+            from . import brick
 
             summary["brick"] = brick.derive(conn, cfg)
         except Exception as exc:  # Brick is derived data; tagging still stands without it

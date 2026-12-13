@@ -20,16 +20,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
+CONFIGS = ROOT / "niagara_mcp" / "configs"
 os.chdir(ROOT)
-os.environ["NIAGARA_MCP_CONFIG"] = str(ROOT / "config.sim.yaml")
+os.environ["NIAGARA_MCP_CONFIG"] = str(CONFIGS / "config.sim.yaml")
 # The simulated JACE serves its clock in the host's local time zone. Run everything in the
 # sim site's zone so the station-clock check does not depend on where the tests run.
 # (POSIX only: Windows reads TZ in a different format.)
 if os.name != "nt":
     os.environ["TZ"] = "America/Edmonton"
 
-import db  # noqa: E402
-from config import load_config  # noqa: E402
+from niagara_mcp import db  # noqa: E402
+from niagara_mcp.config import load_config  # noqa: E402
 
 PY = sys.executable
 RESULTS: list[tuple[bool, str, str]] = []

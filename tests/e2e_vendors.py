@@ -26,6 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
 os.chdir(ROOT)
 if os.name != "nt":
     os.environ["TZ"] = "America/Edmonton"
@@ -124,8 +125,8 @@ vendors:
 async def main() -> int:
     from mcp import Client, StdioServerParameters
 
-    import db
-    from config import load_config
+    from niagara_mcp import db
+    from niagara_mcp.config import load_config
 
     srv = HTTPServer(("127.0.0.1", 0), FakeEclypse)
     threading.Thread(target=srv.serve_forever, daemon=True).start()

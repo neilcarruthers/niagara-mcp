@@ -13,16 +13,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
+CONFIGS = ROOT / "niagara_mcp" / "configs"
 os.chdir(ROOT)
 
 import yaml  # noqa: E402
 
-import db  # noqa: E402
-import niagara_import  # noqa: E402
-import overrides  # noqa: E402
-import tagger  # noqa: E402
-from bacnet_client import BacnetClient, BacnetError, Reading  # noqa: E402
-from config import ConfigError, load_config  # noqa: E402
+from niagara_mcp import db  # noqa: E402
+from niagara_mcp import niagara_import  # noqa: E402
+from niagara_mcp import overrides  # noqa: E402
+from niagara_mcp import tagger  # noqa: E402
+from niagara_mcp.bacnet_client import BacnetClient, BacnetError, Reading  # noqa: E402
+from niagara_mcp.config import ConfigError, load_config  # noqa: E402
 
 FAILS: list[str] = []
 
@@ -35,7 +37,7 @@ def check(ok: bool, name: str, detail: str = "") -> None:
 
 def temp_config(heartbeat_s: int | None = None, **writes) -> Path:
     d = Path(tempfile.mkdtemp(prefix="niagara_mcp_"))
-    data = yaml.safe_load((ROOT / "config.sim.yaml").read_text())
+    data = yaml.safe_load((CONFIGS / "config.sim.yaml").read_text())
     data["paths"] = {"db": str(d / "t.db"), "exports": str(d / "exports"), "audit_log": str(d / "audit.log"), "logs": str(d / "logs")}
     data["writes"].update(writes)
     if heartbeat_s:
@@ -153,7 +155,7 @@ check(tagger.match_equip_rule(METER_RULES, "Fan Speed")[0] is None and tagger.ma
       and tagger.match_equip_rule([{"pattern": "(", "id": "X"}], "anything")[0] is None,
       "equipment rules need their separator, and a broken pattern is skipped")
 try:
-    import brick as _brick
+    from niagara_mcp import brick as _brick
 
     got = [_brick.fallback_class(meter(n, u)[1].tags, "elecMeter") for n, u in
            (("Voltage L1 to N A", "volts"), ("Current CH1 A", "amperes"), ("Power CH1 A", "kilowatts"),
@@ -224,7 +226,7 @@ check(len(got) == 20 and max(s for s in fake.sizes if s <= 3) == 3 and fake.size
       "an oversized ReadPropertyMultiple is split until the reply fits", str(fake.sizes))
 
 print("History storage")
-from poller import Poller  # noqa: E402
+from niagara_mcp.poller import Poller  # noqa: E402
 
 cfgp = load_config(temp_config(heartbeat_s=900))
 poller = Poller(cfgp)
@@ -271,7 +273,7 @@ check(purged == 1 and left == 2, "purge drops raw rows past 90 days and keeps th
 conn.close()
 
 print("Station history: times and names")
-import trendlog  # noqa: E402
+from niagara_mcp import trendlog  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 from datetime import datetime as _dtm, timezone as _utc  # noqa: E402
 
@@ -306,7 +308,7 @@ check([h[0] for h in hrs] == [36000, 39600, 43200] and abs(hrs[0][2] - 20.0) < 1
       and abs(hrs[2][2] - 35.0) < 1e-9 and hrs[0][1] == 10.0 and hrs[0][3] == 30.0,
       "hourly rollup of station history is time-weighted and carries the last value forward", str(hrs))
 
-from bacnet_client import LogPage, _log_record, _stamp  # noqa: E402
+from niagara_mcp.bacnet_client import LogPage, _log_record, _stamp  # noqa: E402
 from bacpypes3.basetypes import DateTime, LogRecord, LogRecordLogDatum, LogStatus  # noqa: E402
 from bacpypes3.primitivedata import Date, Time  # noqa: E402
 
@@ -424,7 +426,7 @@ except BacnetError as exc:
     check(exc.kind == "timeout" and hrow()["sync_state"] == "error", "a timeout during a copy is raised to the poller and recorded")
 
 # discovery: linking, and a different history appearing at the same instance number
-from bacnet_client import TrendLogMeta  # noqa: E402
+from niagara_mcp.bacnet_client import TrendLogMeta  # noqa: E402
 
 ph.conn.execute("INSERT INTO points(object_type, instance, name) VALUES ('analog-input', 7, 'RTU1_SpaceTemp')")
 ph.conn.execute("INSERT INTO points(object_type, instance, name) VALUES ('analog-input', 8, 'RTU1_SupplyTemp')")
@@ -484,7 +486,7 @@ check(recs[0]["ord"] == "slot:/Drivers/A/SAT" and recs[0]["tags"] == {"point": T
 
 print("Brick table")
 try:
-    import brick
+    from niagara_mcp import brick
 
     missing = brick.validate_table()
     check(not missing, "every built-in Brick class exists in the Brick ontology", str(missing))

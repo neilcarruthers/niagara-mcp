@@ -13,7 +13,7 @@ $python = Join-Path $root ".venv\Scripts\python.exe"
 
 if ($All) {
     if (-not (Test-Path $python)) { throw "Run setup.bat first: $python not found." }
-    $names = & $python -c "import sys; sys.path.insert(0, r'$root'); from config import station_names; print('\n'.join(station_names()))"
+    $names = & $python -c "import sys; sys.path.insert(0, r'$root'); from niagara_mcp.config import station_names; print('\n'.join(station_names()))"
     foreach ($n in $names) {
         $stationArg = if ($n -eq "default") { "" } else { $n }
         if ($Remove) { & $PSCommandPath -Remove -Station $stationArg } else { & $PSCommandPath -Station $stationArg }

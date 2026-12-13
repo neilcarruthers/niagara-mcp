@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "niagara-bacnet": {
+      "command": "C:\\Users\\you\\niagara-venv\\Scripts\\niagara-mcp.exe",
+      "args": [],
+      "env": {
+        "NIAGARA_MCP_HOME": "C:\\Users\\you\\niagara-data"
+      }
+    }
+  }
+}

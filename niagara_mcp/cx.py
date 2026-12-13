@@ -71,8 +71,8 @@ import math
 import sqlite3
 from typing import Any, Awaitable, Callable
 
-import db
-import overrides
+from . import db
+from . import overrides
 
 OPS = ("==", "!=", ">", ">=", "<", "<=", "between", "approx", "follows")
 MODES = ("passive", "active")

@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 
-from vendors.base import CheckContext, Finding, VendorProfile
+from .vendors.base import CheckContext, Finding, VendorProfile
 
 
 def _flags(ctx: CheckContext, pid: int) -> set[str]:

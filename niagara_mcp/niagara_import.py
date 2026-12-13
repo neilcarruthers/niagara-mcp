@@ -25,8 +25,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-import db
-import tagger
+from . import db
+from . import tagger
 
 _MARKER_TRUE = {"m", "m:", "marker", "true", "x", "yes", "y", "✓", "✔", "1"}
 _EMPTY = {"", "-", "false", "null", "none", "n/a", "0"}

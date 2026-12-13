@@ -23,13 +23,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
+CONFIGS = ROOT / "niagara_mcp" / "configs"
 os.chdir(ROOT)
-os.environ["NIAGARA_MCP_CONFIG"] = str(ROOT / "config.multi.yaml")
+os.environ["NIAGARA_MCP_CONFIG"] = str(CONFIGS / "config.multi.yaml")
 if os.name != "nt":
     os.environ["TZ"] = "America/Edmonton"
 
-import db  # noqa: E402
-from config import load_stations  # noqa: E402
+from niagara_mcp import db  # noqa: E402
+from niagara_mcp.config import load_stations  # noqa: E402
 
 PY = sys.executable
 RESULTS: list[tuple[bool, str, str]] = []
@@ -86,7 +88,7 @@ async def sleep_until(seconds_after_start: float) -> None:
 
 async def bacnet_edit_monday(cfg) -> None:
     """Change Occ_Sched_AHU1 behind the MCP server's back, as someone in Workbench would."""
-    from bacnet_client import BacnetClient
+    from niagara_mcp.bacnet_client import BacnetClient
 
     async with BacnetClient(cfg, local_port=47870) as c:
         await c.identify()
@@ -426,7 +428,7 @@ async def check_energy(c, cj) -> None:
           "the tons rate is not counted on top of the ton-hour counter")
     ok, d = await call(c, "energy_summary", since="-3d", commodity="cooling")
     check(ok and d.get("meters") and all(m.get("service") == "cooling" for m in d["meters"]), "commodity filter", str(d)[:200])
-    import energy
+    from niagara_mcp import energy
     from zoneinfo import ZoneInfo
 
     us = energy.summary(cj, {"units": "us", "currency": "USD", "rate_per_ccf_gas": 1.25}, time.time() - 3 * 86400,

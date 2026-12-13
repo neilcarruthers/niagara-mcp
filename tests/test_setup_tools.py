@@ -19,11 +19,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+os.environ["NIAGARA_MCP_HOME"] = str(ROOT)  # data/, logs/ and config.yaml live in the repo folder for tests
+CONFIGS = ROOT / "niagara_mcp" / "configs"
 os.chdir(ROOT)
 
-import db  # noqa: E402
-import niagara_setup as ns  # noqa: E402
-from config import ConfigError, load_stations  # noqa: E402
+from niagara_mcp import db  # noqa: E402
+from niagara_mcp import niagara_setup as ns  # noqa: E402
+from niagara_mcp.config import ConfigError, load_stations  # noqa: E402
 
 FAILS: list[str] = []
 PY = sys.executable
@@ -56,7 +58,7 @@ VALUES = {
 
 def offline_render() -> None:
     print("config template")
-    text = ns.render_config((ROOT / "config.example.yaml").read_text(encoding="utf-8"), VALUES)
+    text = ns.render_config((CONFIGS / "config.example.yaml").read_text(encoding="utf-8"), VALUES)
     d = tmpdir()
     (d / "c.yaml").write_text(text, encoding="utf-8")
     cfg = load_stations(d / "c.yaml")["default"]
@@ -146,8 +148,8 @@ def offline_entry_and_snippets() -> None:
     print("server entry and snippets")
     e = ns.server_entry(ROOT / "config.yaml")
     check("env" not in e and e["args"] == [str(ROOT / "server.py")], "default config: no env")
-    e = ns.server_entry(ROOT / "config.sim.yaml")
-    check(e.get("env", {}).get("NIAGARA_MCP_CONFIG") == str((ROOT / "config.sim.yaml").resolve()), "other config: env set")
+    e = ns.server_entry(CONFIGS / "config.sim.yaml")
+    check(e.get("env", {}).get("NIAGARA_MCP_CONFIG") == str((CONFIGS / "config.sim.yaml").resolve()), "other config: env set")
     s = ns.snippets("niagara-bacnet", e)
     for needle in ("codex mcp add", "claude mcp add", '"servers"', '"mcpServers"', "--env NIAGARA_MCP_CONFIG="):
         check(needle in s, f"snippet has {needle}")
@@ -159,7 +161,7 @@ def make_config(d: Path, jace: str = "127.0.0.1:47809", instance: int = 1001, po
     vals[("bacnet", "jace_address")] = jace
     vals[("bacnet", "jace_device_instance")] = instance
     vals[("bacnet", "local_port")] = port
-    text = ns.render_config((ROOT / "config.example.yaml").read_text(encoding="utf-8"), vals)
+    text = ns.render_config((CONFIGS / "config.example.yaml").read_text(encoding="utf-8"), vals)
     text += f"\npaths:\n  db: {json.dumps(str(d / 't.db'))}\n  audit_log: {json.dumps(str(d / 'audit.log'))}\n" \
             f"  exports: {json.dumps(str(d / 'exports'))}\n  logs: {json.dumps(str(d / 'logs'))}\n" \
             f"  reports: {json.dumps(str(d / 'reports'))}\n"

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.neilcarruthers/niagara-mcp",
+  "description": "Read Niagara 4 JACE and BACnet/IP points, check health, place confirmed overrides.",
+  "repository": {
+    "url": "https://github.com/neilcarruthers/niagara-mcp",
+    "source": "github"
+  },
+  "version": "1.7.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "niagara-mcp",
+      "version": "1.7.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

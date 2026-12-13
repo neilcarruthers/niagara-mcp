@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # niagara-mcp setup for Linux and macOS: creates .venv, installs pinned packages,
-# creates config.yaml from the example and runs the offline checks.
+# installs this folder as an editable package, creates config.yaml from the example and runs the offline checks.
 #   ./setup.sh [path-to-python]
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -16,6 +16,8 @@ fi
 .venv/bin/python -m pip install --upgrade pip --quiet
 echo "Installing packages (a few minutes the first time) ..."
 .venv/bin/python -m pip install -r requirements.txt --quiet
+# Editable install of this folder: adds the niagara-mcp commands to .venv. The pinned packages are already in.
+.venv/bin/python -m pip install -e . --no-deps --quiet
 
 mkdir -p data logs
 

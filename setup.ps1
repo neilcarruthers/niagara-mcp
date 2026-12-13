@@ -1,5 +1,5 @@
 # niagara-mcp setup: creates the virtual environment, installs pinned packages,
-# creates config.yaml from the example, and runs the offline checks.
+# installs this folder as an editable package, creates config.yaml from the example, and runs the offline checks.
 #   powershell -ExecutionPolicy Bypass -File setup.ps1 [-Python C:\Python314\python.exe]
 param([string]$Python = "")
 $ErrorActionPreference = "Stop"
@@ -24,6 +24,9 @@ $py = Join-Path $root ".venv\Scripts\python.exe"
 Write-Host "Installing packages (a few minutes the first time) ..."
 & $py -m pip install -r requirements.txt --quiet
 if ($LASTEXITCODE -ne 0) { throw "pip install failed. Check the internet connection and try again." }
+# Editable install of this folder: adds the niagara-mcp commands to .venv. The pinned packages are already in.
+& $py -m pip install -e . --no-deps --quiet
+if ($LASTEXITCODE -ne 0) { throw "pip install -e . failed. Check the internet connection and try again." }
 
 New-Item -ItemType Directory -Force data, logs | Out-Null
 
