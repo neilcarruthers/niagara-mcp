@@ -493,5 +493,22 @@ try:
 except ImportError:
     print("  SKIP  brickschema not installed")
 
+# ---- Real device strings (public BACnet captures: 2011 plugfest, ITI ICS-Security-Tools) ----
+print("\nReal device strings from public captures")
+from niagara_mcp.bacnet_client import clean_text  # noqa: E402
+from niagara_mcp import vendors as _vendors  # noqa: E402
+check(clean_text("V3.40\x00") == "V3.40" and clean_text("1403\x00") == "1403", "NUL padding stripped (Delta eZ)")
+check(clean_text(" 4.0 ") == "4.0", "spaces stripped")
+_real = [
+    ({"vendor_id": 8, "model": "DNT-CHM221", "software": "4.0", "firmware": "9927"}, "delta", "bacstat"),
+    ({"vendor_id": 8, "model": "eZ-V304AF", "software": "V3.40", "firmware": "1403"}, "delta", None),
+    ({"vendor_id": 5, "vendor": "JCI", "model": "MS-NAE4510-2", "firmware": "5.1.0.4400"}, "jci", "metasys_engine"),
+    ({"vendor_id": 24}, "alc", None),
+]
+for _info, _vid, _line in _real:
+    _hits = _vendors.detect(_info)
+    _ok = bool(_hits) and _hits[0]["id"] == _vid and (_line is None or (_hits[0]["line"] and _hits[0]["line"].key == _line))
+    check(_ok, f"real device {_info.get('model') or _info['vendor_id']} -> {_vid}/{_line}", str(_hits[:1]))
+
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

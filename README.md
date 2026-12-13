@@ -590,7 +590,7 @@ Not tested, because it needs your machine or station:
 - Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them. In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
 - Controllers other than the simulator, including MS/TP devices behind a router.
 - The vendor bolt-ons against each vendor's hardware: detection strings, the ECLYPSE and PLCnext web APIs (paths are from the vendors' documentation; their JSON has not been seen), and the network-scan rules on real MS/TP trunks.
-- Things one read of a real device would settle (each is marked in its guide): whether Delta and Reliable controllers report a model name at all, and the format of an eZ's firmware string; which vendor ID Honeywell Spyder, JCI FX-PC and FX80/FX90, Carrier i-Vu / Open and Phoenix ILC controllers report; the model and vendor-name strings an APOGEE panel reports; which Device property holds the version on a Metasys engine and a Tracer SC+; and the instance number of an iSMA module in slave mode.
+- Things one read of a real device would settle (each is marked in its guide): whether Reliable controllers report a model name, and the model and firmware strings of current Delta products (2011-era Delta devices in a public capture do report Model_Name, with a build number in Firmware_Revision); which vendor ID Honeywell Spyder, JCI FX-PC and FX80/FX90, Carrier i-Vu / Open and Phoenix ILC controllers report; the model and vendor-name strings an APOGEE panel reports; which Device property holds the version on a Tracer SC+ (on a Metasys engine it is Firmware_Revision, seen in a public NAE45 capture); and the instance number of an iSMA module in slave mode.
 
 ## Design notes
 

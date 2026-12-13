@@ -58,6 +58,16 @@ ALWAYS_COMMANDABLE = {"analog-output", "binary-output", "multi-state-output"}
 MAYBE_COMMANDABLE = {"analog-value", "binary-value", "multi-state-value"}
 
 
+
+def clean_text(value: Any) -> str:
+    """A device string as text, without the NUL padding and spaces some controllers add.
+
+    Seen on the wire: a Delta enteliZONE (2011 plugfest capture) returns Application_Software_Version
+    "V3.40\\x00" and Firmware_Revision "1403\\x00".
+    """
+    return str(value).replace("\x00", "").strip()
+
+
 class BacnetError(Exception):
     """A BACnet failure with a short machine-readable kind and a clean message."""
 
@@ -601,7 +611,7 @@ class BacnetClient:
                 try:
                     async with held:
                         value = await asyncio.wait_for(self._app.read_property(src, oid, prop), 2)
-                    entry[name] = str(value)
+                    entry[name] = clean_text(value)
                 except BaseException as exc:
                     if isinstance(exc, (KeyboardInterrupt, SystemExit, asyncio.CancelledError)):
                         raise
@@ -628,7 +638,7 @@ class BacnetClient:
                     raise
                 continue
             out[key] = int(raw) if key in ("bacnet_protocol_revision", "vendor_id", "max_apdu", "database_revision") \
-                else str(raw)
+                else clean_text(raw)
         return out
 
     async def object_list_all(self) -> list[tuple[str, int]]:

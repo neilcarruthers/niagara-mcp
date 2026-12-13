@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Device strings are cleaned of NUL padding.** A Delta enteliZONE in a public plugfest capture returns
+  `"V3.40\x00"`; vendor-name, model, firmware and software strings are now stored without NULs or edge spaces.
+- **Vendor guides updated from public captures:** Delta devices do report Model_Name (2011-era DNT and eZ, build
+  number in Firmware_Revision); a Metasys NAE45 keeps its release in Firmware_Revision (`5.1.0.4400`), with
+  Vendor_Name `JCI`; ALC vendor ID 24 seen in an I-Am. Unit checks now run these real strings through detection.
+- **`tools/pcap_identity.py`:** prints each device's identity from a Wireshark capture, for field reports.
+
 ## 1.7.0 (2026-12)
 
 Packaging release: `pip install niagara-mcp` now works. No change to the tools, the database or the safety rules.

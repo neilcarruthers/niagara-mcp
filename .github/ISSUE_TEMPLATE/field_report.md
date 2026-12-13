@@ -12,4 +12,6 @@ labels: field-report
 
 **Which guide claim this confirms or corrects** (file in `niagara_mcp/vendors/guides/` and the line)
 
+Have a Wireshark capture instead? `python tools/pcap_identity.py capture.pcap` prints these properties for every device in it.
+
 Remove IP addresses, device names and anything that identifies the site.

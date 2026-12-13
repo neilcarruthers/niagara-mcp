@@ -4,8 +4,9 @@ sensors, DSM-RTR), and the enteliWEB front end. Delta Controls is owned by Delta
 2016), but vendor ID 435 is the parent group's own products, not Delta Controls controllers, so it is not claimed.
 Research: 2026-12 (round 4), see guides/delta.md.
 
-Open until one live read of a Delta device: no controller PICS lists Model_Name, Firmware_Revision or
-Application_Software_Version, so every model_re here and the property each compat rule reads are unconfirmed.
+No controller PICS lists Model_Name, Firmware_Revision or Application_Software_Version. A 2011 plugfest capture
+shows Delta devices do report Model_Name (DNT-CHM221, eZ-V304AF), with a build number in Firmware_Revision and the
+release in Application_Software_Version; current-product strings (and so most model_re here) stay unconfirmed.
 """
 
 from __future__ import annotations

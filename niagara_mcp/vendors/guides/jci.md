@@ -16,7 +16,7 @@ Biggest Metasys gotcha for niagara-mcp: a BACnet client normally sees only the e
 | 107 | JCI Systems Integration Services | JCI |
 | 1141 | Hitachi-Johnson Controls Air Conditioning, Inc. | VRF, out of scope |
 - No entry contains "Facility Explorer" [VERIFIED 1].
-- Metasys engines: the engine help states "The Johnson Controls Vendor ID is 5" [VERIFIED 53]. Still not confirmed for FX-PC field controllers.
+- Metasys engines: the engine help states "The Johnson Controls Vendor ID is 5" [VERIFIED 53]. Seen on the wire: an NAE45 answered Vendor_Identifier `5`, Vendor_Name `JCI`, Model_Name `MS-NAE4510-2`, Firmware_Revision `5.1.0.4400` (the Metasys release, build included) and an empty Application_Software_Version [VERIFIED 135]. So on an engine the version is in Firmware_Revision. Still not confirmed for FX-PC field controllers.
 - No PICS or BTL listing read prints the actual Vendor_Identifier (round 4 checked the PCA4911 PICS Annex A, PCA2513 product description, engine and OAS PICS, BTL 24358/24011/30425/31519/31548/31541); "FX-PC reports 5" is an assumption [UNVERIFIED], made more likely by the shared FEC/FX-PC listings [111][112]. Match on vendor ID plus Vendor_Name/Model_Name strings, log the value, do not hard-fail. Whether FX80/FX90 report 36 or 5 is not documented; check at runtime [UNVERIFIED].
 
 ### FX-PC families [VERIFIED 2][3]
@@ -487,3 +487,4 @@ Metasys site (integrating with niagara-mcp):
 131. BACnet Controller Integration TB 11.0, Enabling the routing mode: https://docs.johnsoncontrols.com/bas/r/Metasys/en-US/BACnet-Controller-Integration-Technical-Bulletin/11.0/Field-Bus-Integration-object-detailed-procedures/Enabling-the-routing-mode | 132. F4-CG catalog page, CG series model information: https://docs.johnsoncontrols.com/bas/r/Facility-Explorer/en-US/F4-CG-General-Purpose-Application-Controller-Catalog-Page/General-Purpose-Application-Controllers-CG-Series/CG-series-model-information
 133. TEC3000 Color Series Product Bulletin, Technical specifications: https://docs.johnsoncontrols.com/bas/r/Johnson-Controls/en-US/TEC3000-Color-Series-Thermostats-Product-Bulletin/Technical-specifications
 134. Chipkin, Metasys N2 to BACnet/IP integration article (third party): https://store.chipkin.com/articles/metasys-n2-to-bacnet-ip-integration-for-a-niagara-bms
+135. ITI ICS-Security-Tools, pcaps/BACnet/bacnet_test.pcap (ReadProperty acks from an NAE45, firmware 5.1): https://github.com/ITI/ICS-Security-Tools/tree/master/pcaps/BACnet
