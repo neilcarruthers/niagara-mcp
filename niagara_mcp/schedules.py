@@ -303,9 +303,21 @@ def build_exception(date: Any, end_date: Any, periods: list, priority: Any, vtyp
     return {"kind": "date_range", "start": start, "end": end, "priority": prio, "periods": day}
 
 
+_WEEKDAY_SUFFIX = re.compile(r"(\d{4}-\d{2}-\d{2}) \((?:mon|tue|wed|thu|fri|sat|sun)\)")
+
+
+def _plain_date(text: Any) -> Any:
+    """'2012-11-18 (sun)' -> '2012-11-18'. The weekday of a fully given date adds nothing, and devices differ in
+    whether they fill it in (a real device's exceptions come back with it; a date written without it may not).
+    A weekday on a partly wildcarded date ('*-*-* (mon)') is a real restriction and is kept."""
+    m = _WEEKDAY_SUFFIX.fullmatch(text) if isinstance(text, str) else None
+    return m.group(1) if m else text
+
+
 def same_exception(a: dict, b: dict) -> bool:
     keys = ("kind", "date", "start", "end", "pattern", "calendar", "priority")
-    return all(a.get(k) == b.get(k) for k in keys) and same_day(a.get("periods") or [], b.get("periods") or [])
+    return (all(_plain_date(a.get(k)) == _plain_date(b.get(k)) for k in keys)
+            and same_day(a.get("periods") or [], b.get("periods") or []))
 
 
 def same_exceptions(a: list[dict], b: list[dict]) -> bool:

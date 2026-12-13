@@ -40,7 +40,10 @@ class Reliable(VendorProfile):
                           "PTP, router; COV-A/B and DS-COVU-B; no segmentation BIBBs listed. Modbus RTU/TCP master "
                           "(128 slaves) and slave. Control-BASIC: 128 programs x 3200 bytes, 1024 variables. Up to 7 "
                           "MACH-ProPoint modules. ProCom: max 2040 BACnet objects, ships at 192.168.1.200, default "
-                          "device 1000 x Host#.", status="VERIFIED"),
+                          "device 1000 x Host#.", status="VERIFIED",
+                    # a MACH-ProSys answered Model_Name "MACH-ProSys" in a public capture (guide source 23); the
+                    # MP-S / MP-C alternatives are still catalogue numbers
+                    model_status="VERIFIED"),
         ProductLine("pro12", "MACH-Pro1 / MACH-Pro2 (MP1, MP2)", r"\bMACH-Pro[12]\b|\bMP[12]-H\b|^MP[12]$",
                     notes="B-BC, firmware 8.02, BTL-30208.", status="VERIFIED"),
         ProductLine("propoint", "MACH-ProPoint expansion I/O (MPP-IO, MPP-I, MPP-O ...)", r"\bMPP-(IO|I|O)\b", role="io",
@@ -131,8 +134,9 @@ class Reliable(VendorProfile):
                    fix="If older RCP panels must talk to it, enable RCP in RC-Toolkit MSet.",
                    source="MACH-ProCom / ProWebCom User Manual"),
         CompatRule("host_mpa_alarms", "If this panel hosts MACH-ProAir controllers: their BACnet alarms need host "
-                   "firmware 7.50 or later (that this panel reports that number as its firmware revision is not "
-                   "confirmed)",
+                   "firmware 7.50 or later (a MACH-ProSys in a public capture reported 7.06.14765|... as its firmware "
+                   "revision, so the leading number is what is compared; that it is on the same scale as this "
+                   "7.50 is not confirmed)",
                    model_re=r"\bMACH-Pro(Sys|Com|WebSys|WebCom)\b|\bMPW?-[SC]\b", field="firmware",
                    max_version="7.50", level="info", status="LIKELY", source="MACH-ProAir User Guide"),
         CompatRule("flex_usb_rndis", "RC-FLEX firmware 1.4.1 and earlier uses RNDIS over USB (1.5+ uses NCM): the "

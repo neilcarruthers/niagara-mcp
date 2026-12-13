@@ -156,6 +156,9 @@ class Schneider(VendorProfile):
                           "device off MAC 0 (SE KB). Changing a b3 device ID needs a RoamIO2 and the BACnet Service "
                           "Tool with the b3 off the trunk (SE KB).",
                     status="VERIFIED",
+                    # a b3810 answered Model_Name "b3810" in a plugfest EPICS file (guide source 67); bCX is still a
+                    # catalogue name
+                    model_status="VERIFIED",
                     quirks={"segmentation": "transmit and receive, window 1 (b3xxx PICS)",
                             "object_names": "max 16 characters",
                             "priorities": {8: "Continuum CyberStation operator changes from graphics (workstation "

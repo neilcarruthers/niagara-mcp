@@ -149,7 +149,8 @@ class JohnsonControls(VendorProfile):
     # 5 = "Johnson Controls, Inc." (Metasys engine help: "The Johnson Controls Vendor ID is 5"),
     # 107 = "JCI Systems Integration Services" [VERIFIED]. What FX-PC devices report is not documented.
     vendor_ids = (5, 107)
-    vendor_name_re = r"johnson\s*controls|facility\s*explorer"
+    # "JCI" is what an NAE45 answered as Vendor_Name on the wire; "Johnson Controls(R)" is the PICS spelling
+    vendor_name_re = r"johnson\s*controls|facility\s*explorer|\bJCI\b"
     product_lines = (
         ProductLine("fx_pc", "FX-PC field controller (PCG general, PCV VAV, PCA advanced, PCX expansion)",
                     r"\b(FX|CH)-PC[GVAX]\d{4}",

@@ -39,7 +39,7 @@ Do these in order. Each step proves one layer before the next depends on it.
 - BacnetNetwork enabled on UDP 47808, with a Local Device instance.
 - Export table: your real points, the health AVs (`Sys_CPU_Pct`, `Sys_Heap_Used_MB`, `Sys_Heap_Max_MB`, `Sys_Mem_Free_MB`), and the two test points `MCP_Test_SP` and `MCP_Test_Cmd` exported as **commandable** AV and BV.
 - BACnet has no megabyte unit, so the heap and memory AVs arrive with no units. That is expected.
-- Give each writable point (`MCP_Test_SP`, `MCP_Test_Cmd`) a real **Fallback** value, not null. BACnet's Relinquish_Default cannot be null, so a null fallback puts the export descriptor in `{fault}`.
+- Give each writable point (`MCP_Test_SP`, `MCP_Test_Cmd`) a real **Fallback** value, not null. BACnet's Relinquish_Default cannot be null, so a null fallback puts the export descriptor in `{fault}`. (Found on a 4.14 bench station; Tridium's public documentation does not say it.)
 - Export the two test points with the **Prioritized** descriptors (Bacnet Analog/Binary Value Prioritized Descriptor) and set **BACnet Writable** to 8. Real and health points use plain read-only descriptors.
 - Set short **Object Names** in the export table. Left at the default, a station can export the whole slot path (`Drivers.BacnetNetwork.<device>.points.<point>`); niagara-mcp copes, but the names are what Claude and the tagger read.
 - Check that units come through. On a real 4.14 station, energy (kWh) and frequency (Hz) points exported as `no-units` until the units were set on the points' facets; the tagger flags such points for review.
@@ -50,6 +50,8 @@ Do these in order. Each step proves one layer before the next depends on it.
 2. **User:** the driver-created user named exactly `BACnet`, with only the role below.
 3. **Role:** a role such as `BACnet_MCP` with operator read and write on your write category; Super User off.
 4. **Category on the points:** a new category in CategoryService (duplicate one and give it an unused index; never rename an existing category), ticked on the folder holding the writable points with Inherit off.
+
+Documented by Tridium (NiagaraAX BACnet Guide, 2014, and a Schneider KB article quoting it): the user is named `BACnet`, it is created with no permissions, and the writable descriptor needs the priority ticked. The role and category checks (the N4 permission model) are what was found on a 4.14 bench station; the public guide I could read predates them.
 
 To find which check fails, tick Super User on the role for a moment: if the write then works, a category or the role is wrong; if it is still refused, the priority is not in BACnet Writable. Untick Super User afterwards.
 
@@ -236,6 +238,8 @@ For a JACE, the Niagara version is picked out and explained:
 - or an older 4.x that will need an upgrade path
 - or Niagara 5, which this tool talks to over plain BACnet but has not yet been tested against
 
+What a Niagara station reports about itself, as seen in a public plugfest capture (Steve Karg's library, plugfest-tridium-1.pcap, NiagaraAX 3.6 and 3.7; Tridium's N4 PICS does not print these strings): vendor ID 36, Vendor_Name `Tridium`, Model_Name `NiagaraAX Station`, Firmware_Revision `3.6.38` and Application_Software_Version `Tridium 3.6.38`, protocol revision 7, segmentation both ways. That AX station advertised a Max APDU of 480 even over IP; the `NiagaraAX BACnet Advanced Workstation` in the same capture advertised 1476 (firmware `3.7.18`, software `Tridium 3.7.18`). The version picker above finds the number inside the `Tridium ` prefix. An N4 station's own strings (and its Max APDU) have not been read yet: Tridium's N4 PICS for the JACE-8000 gives model 12977 and firmware and software `4.7.110.26`, but those are listing values, not shown to be what the Device object returns.
+
 ## Other AI clients
 
 MCP is an open standard and this is a plain stdio server, so it is not tied to Claude. Anything that can start a local MCP server can use it:
@@ -319,13 +323,15 @@ On every poll the poller checks each point's BACnet status flags. A point whose 
 - what is in alarm now
 - with `active_only=false`, the history: start, clear, duration and value
 
-Niagara sets `in-alarm` on an exported point whose component has an alarm extension in alarm. Points without alarm extensions never alarm here.
+Niagara sets `in-alarm` on an exported point whose component has an alarm extension in alarm. Points without alarm extensions never alarm here. (Tridium's guide documents the second half. The first half, an alarm extension in alarm showing up as `in-alarm` on the export, is expected but was not found stated for export; check it on a bench station.)
+
+From Tridium's AX-era guide: only one alarm extension per exported point is honoured, a StatusAlarmExt is not exported as intrinsic alarming, and exported Schedule and Calendar objects are not alarmable, so an alarm on a schedule never shows up here.
 
 An alarm that clears and comes back within two minutes is kept as one alarm, with a flap count. This stops a flickering point from filling the list. The two minutes are set by `alarms.flap_window_s`.
 
 ## Schedules
 
-BACnet Schedule objects in the export table are read at each discovery. In Workbench, export BooleanSchedule / NumericSchedule components as Schedule objects.
+BACnet Schedule objects in the export table are read at each discovery. In Workbench, export BooleanSchedule / NumericSchedule components as Schedule objects, through the **Export Table** (the Bacnet Export Manager), not the Bacnet Schedule Export Manager, which is the client-side feature that writes a Niagara schedule into someone else's device. EnumSchedule and StringSchedule export as Schedule objects too, and a CalendarSchedule exports as a Calendar. A TriggerSchedule cannot be exported. Enum facet ranges must start at 1, or the point does not export (all from Tridium's AX-era guide).
 
 - `list_schedules` and `get_schedule` show the weekly program, Monday to Sunday.
 - `propose_schedule_change` and `confirm_schedule_change` change one day at a time. They work like overrides: two steps, allowlisted under `writes.schedules`, optional allowed values, audited.
@@ -472,7 +478,7 @@ To check from the command line before involving the poller:
 How the copy works:
 
 - New histories start copying as soon as discovery finds them, 18 records per request, one request at a time. After that each history costs one request every 5 minutes.
-- The first page is read by position and the rest by time, the two methods every Niagara history export answers. Sequence numbers are not used, because a standard history export does not provide them.
+- The first page is read by position and the rest by time, the two methods every Niagara history export answers. Sequence numbers are not used, because a standard history export does not provide them. Only a history created through a BacnetTrendLogExt also answers by sequence number (Tridium's AX-era guide); this tool does not use that. Trend Log Multiple is not exported by Niagara, and the poller does not need it.
 - A history is linked to its point by the reference the station gives, else by name. `list_histories` shows the links, and `link_history` sets one by hand.
 - `get_history` uses the station's history when the window starts before the poller's samples do, and says which source it used. `source="station"` or `source="poller"` forces one.
 - Trend log timestamps are the station's local time with no zone attached. They are converted with `site.tz` in `config.yaml`, which must be the station's time zone. `list_histories` warns when the station clock and the laptop disagree by more than two minutes. Time zone rules do change (Alberta, for example, stopped changing clocks in November 2026 and stays at UTC-6). A station or laptop with older zone rules reads an hour off until its zone data is updated.
@@ -582,7 +588,7 @@ Run `doctor.bat` first: it checks each of these and names the fix.
 | Claude says the poller is not running | Start `run_poller.bat` or the scheduled task. Check `logs\poller.log`. |
 | Server missing in Claude Desktop | Run `niagara_setup.py register`, then quit and reopen Claude Desktop fully. Check `%APPDATA%\Claude\logs\mcp-server-niagara-bacnet.log`. Paths in the config must be absolute with doubled backslashes. |
 | Values marked `stale` | The poller is stopped, the JACE is offline, or the laptop slept. |
-| `histories` lists nothing | The histories were added in the wrong view. They must be added in the Bacnet Niagara Log Export Manager view of the Export Table. A descriptor in fault with "Server capability not licensed" means the BACnet licence has no export. |
+| `histories` lists nothing | The histories were added in the wrong view. They must be added in the Bacnet Niagara Log Export Manager view of the Export Table. If the BACnet licence's `export` attribute is false, nothing but the Device object is exported (Tridium's guide); the descriptor then goes into fault, so read its **Fault Cause**. Earlier versions of this table quoted "Server capability not licensed" as the text; that wording is unconfirmed (not in any public document read). |
 | A history shows `error:` in `list_histories` | The message is the station's own. Check the descriptor's status in the Export Table, then `bacnet_client.py history NAME` to see the raw reply. |
 | History times are an hour out | The station's time zone or clock differs from `site.tz`. Fix whichever is wrong; records already copied keep the times they were stored with. |
 
@@ -594,17 +600,26 @@ The alarms, schedules, multi-station support, fault detection, commissioning, re
 
 Tested on a bench JACE (Niagara 4.14): discovery, polling, the override and release path through Claude Desktop, the allowlist refusal and the audit log.
 
+Checked against real captured BACnet traffic (`tests/test_real_apdus.py`, 39 APDUs from the public captures at kargs.net/captures, listed with capture file and frame number in `tests/fixtures/real_apdus.json`). These captures come from other vendors' devices and test tools, **not from Niagara stations**; they show that the bytes niagara-mcp reads and writes are valid BACnet as real devices send and expect it, not that a Niagara station accepts them. What was checked:
+
+- Schedules: two complete real schedule objects (23 and 10 exceptions, weekly parts, reference list) and the weekly or exception parts of three more (a yearly date, date ranges, an empty schedule) decode to the right times, values and priorities. The weekly-schedule write is byte-identical to what a real tester sent (whole 7-day array, and the same day encoding as its per-day writes), and the exception list is written back as the exact bytes read.
+- Trend logs: real ReadRange replies (status and failure records, a time change, 42 real values, status flags, first-sequence-number) decode to the right stamps, values and flags, and the by-position and by-time requests are byte-identical to real ones.
+- Writes: present-value writes on analog and binary objects at priority 8, 10 and 16, and a release (Null), are byte-identical to real WriteProperty requests; real write-access-denied and value-out-of-range errors and a SimpleACK are handled; priority arrays from real analog and binary outputs decode to the right slots.
+- Alarms: in-alarm, fault and out-of-service status flags and event-state from real replies. niagara-mcp has no AcknowledgeAlarm, GetEventInformation or event-notification code, so there is nothing of those to check.
+
+Still not checked against any real bytes: a Niagara schedule (export, weekly write or exception write), a Niagara Trend Log, a ReadRange reply with more-items set and a multi-page history read, multi-state writes, and segmented replies. The captures are also silent on whether a Niagara station fills in a date's weekday or the hundredths of a schedule time (niagara-mcp now copes with either).
+
 Not tested, because it needs your machine or station:
 
 - Anything on Windows itself: `setup.ps1`, the scheduled task, the firewall behaviour.
 - Station histories against a real JACE. The copy is tested against simulated Trend Log objects only. Niagara's replies may differ in small ways (which properties a history export serves, how many records it puts in a reply, whether it fills the logged-point reference).
-- Segmented replies from a real JACE. Requests are sized to fit one 480-byte frame so that they are not needed.
+- Segmented replies from a real JACE. Requests are sized to fit one 480-byte frame so that they are not needed. A NiagaraAX station in a public capture advertised Max APDU 480 and segmentation both ways; Tridium's N4 PICS says the station transmits and receives segmented messages but gives no Max APDU.
 - nHaystack over HTTP, and real Workbench CSV exports. The parsers go by column shape, but your column names may still need a tweak.
 - Drawing extraction accuracy. The graph code is tested with a hand-written extract.
-- Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them. In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
+- Alarm flags and event states, and Schedule objects, as Niagara's BACnet export actually serves them (the encoding is checked against other vendors' real traffic, above). In particular: whether a Niagara schedule accepts a whole weekly-schedule write.
 - Controllers other than the simulator, including MS/TP devices behind a router.
 - The vendor bolt-ons against each vendor's hardware: detection strings, the ECLYPSE and PLCnext web APIs (paths are from the vendors' documentation; their JSON has not been seen), and the network-scan rules on real MS/TP trunks.
-- Things one read of a real device would settle (each is marked in its guide): whether Reliable controllers report a model name, and the model and firmware strings of current Delta products (2011-era Delta devices in a public capture do report Model_Name, with a build number in Firmware_Revision); which vendor ID Honeywell Spyder, JCI FX-PC and FX80/FX90, Carrier i-Vu / Open and Phoenix ILC controllers report; the model and vendor-name strings an APOGEE panel reports; whether a Tracer SC+ keeps its release in Application_Software_Version as a legacy Tracer SC does (seen in a public capture; on a Metasys engine it is Firmware_Revision); and the instance number of an iSMA module in slave mode.
+- Things one read of a real device would settle (each is marked in its guide): the model and firmware strings of current Delta products (2011-era Delta devices in a public capture do report Model_Name, with a build number in Firmware_Revision); the Model_Name of Reliable controllers other than the MACH-ProSys, MACH2 and ETHER-Link seen in one capture; which vendor ID Honeywell Spyder, JCI FX-PC and FX80/FX90, Carrier i-Vu / Open and Phoenix ILC controllers report; the model and vendor-name strings an APOGEE panel reports; whether a Tracer SC+ or Symbio keeps its release in Application_Software_Version as a legacy Tracer SC does (seen in a public capture; on a Metasys engine it is Firmware_Revision; the Symbio BTL listings label a version `A:` and one `F:`, which looks like the same split but is only a reading of the labels); whether the PXC4/5/7 firmware strings in the BTL listings (`02.20.172.27`, or with an `FW=` prefix and a `-55` suffix) are what the Device object returns; and the instance number of an iSMA module in slave mode.
 
 ## Design notes
 
