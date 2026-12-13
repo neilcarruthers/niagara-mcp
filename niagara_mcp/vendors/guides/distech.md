@@ -9,6 +9,8 @@ Not covered by the bolt-on's model matching: EC-BOS / EC-Net stations (Niagara J
 - Vendor IDs: **364 = "Distech Controls Inc."**, **332 = "Distech Controls SAS"** (France) [VERIFIED 1].
 - North American ECB and ECY use 364; the default instance formula is built on it [VERIFIED 7,11]. Not documented: whether any EU product reports 332.
 - **Default device instance = 364 x 1000 + MAC** (MAC 37 -> 364037) on ECB and ECLYPSE MS/TP; can be changed after commissioning [VERIFIED 7,11]. If an instance is 364000 + n, n is probably the MAC.
+- **Model_Name seen** (internet-scan banners, Shodan product facet [VERIFIED 44, internet-scan banners]): `ECY-S1000 Rev 1.0A` (the revision is part of the string; the `\bECY` pattern still matches), plus `ENS-1` and `ENS`, which are not identified (no Distech document read names them; do not assume a product).
+- Install-guide example: the ECY-400 Series guide's Device Information screen shows Model Name `ECY-650-BI` and firmware `15.1.0.13` [LIKELY 45, an on-controller screen; the BACnet property is not shown]. So the model-name shape is the BTL catalogue name with the `-BI` suffix. `15.1.0.13` is a different scheme from the BTL strings (`1.22.23149.1`); do not assume Firmware_Revision equals it.
 - Max APDU: not in the readable PICS or in any Distech BTL listing read; read it from the Device object [VERIFIED 13,14,35,36,37]. Segmentation is also not stated in the ECB and APEX listings [VERIFIED 35,36,37].
 
 | Family | Models | Profile | Data links / notes | Tag |
@@ -344,3 +346,5 @@ Further endpoint titles in the wiki that the bolt-on does not call [VERIFIED 5 t
 41. r/BuildingAutomation "Distech EC-Net Niagara workbench" (Redlib mirror; one forum thread): https://redlib.hackliberty.org/r/BuildingAutomation/comments/1kts8mt/distech_ecnet_niagara_workbench
 42. Distech REST wiki, System Backup pages (titles only): https://wiki.distech-controls.com/RestAPI/System/Backup/Create/POST-create
 43. ECB-VAV datasheet (Cochrane copy): https://www.cochranesupply.com/media/assets/product/documents/Distech/ECB-VAV.pdf
+44. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)
+45. ECY-400 Series Installation Guide, Device Information example: https://docs-be.distech-controls.com/bundle/ECY-400-Series_IG/raw/resource/enus/ECY-400-Series_IG.pdf

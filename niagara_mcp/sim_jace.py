@@ -138,13 +138,15 @@ GENERIC_POINTS = [
 #
 # Identity. Vendor 36, Vendor_Name "Tridium", Max APDU 480 and segmentation both ways are what a NiagaraAX
 # station sent in a public plugfest capture (plugfest-tridium-1.pcap: Model_Name "NiagaraAX Station",
-# Firmware_Revision "3.6.38", Application_Software_Version "Tridium 3.6.38"). The Niagara 4 strings are NOT seen
-# on the wire; "Niagara 4 Station" is a guess modelled on the AX one. The build number "4.14.0.162" is the bench
-# JACE (4.14.0.162).
+# Firmware_Revision "3.6.38", Application_Software_Version "Tridium 3.6.38"). Niagara 4 stations, as public
+# internet-scan banners show them (Shodan bacnet banners, several N4 releases 4.3 to 4.14): Vendor_Name "Tridium",
+# Model_Name "Niagara4 Station" (no space), Firmware_Revision the dotted build, Application_Software_Version
+# "Tridium <build>", Description "Local BACnet Device object". The build "4.14.0.162" is the bench JACE's.
+# Max APDU 480 is from the AX capture; an N4 station's Max APDU has not been seen.
 NIAGARA_IDENTITY = {
     "vendor_id": 36,
     "vendor_name": "Tridium",
-    "model": "Niagara 4 Station",
+    "model": "Niagara4 Station",
     "firmware": "4.14.0.162",
     "software": "Tridium 4.14.0.162",
     "max_apdu": 480,

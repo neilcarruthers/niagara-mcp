@@ -111,7 +111,7 @@ async def niagara_export(StdioServerParameters, Client) -> None:
             ok, d = await call(c, "get_station_health")
             dev = d.get("device", {}) if ok else {}
             nv = dev.get("niagara", {})
-            check(ok and dev.get("vendor") == "Tridium" and dev.get("model") == "Niagara 4 Station"
+            check(ok and dev.get("vendor") == "Tridium" and dev.get("model") == "Niagara4 Station"
                   and dev.get("firmware") == "4.14.0.162" and dev.get("software") == "Tridium 4.14.0.162",
                   "vendor, model, firmware and application software are reported as the station sent them", str(dev))
             check(nv.get("version") == "4.14.0.162" and nv.get("major") == 4 and nv.get("minor") == 14 and "Niagara 4.14" in nv.get("note", ""),
