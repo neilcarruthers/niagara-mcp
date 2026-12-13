@@ -108,6 +108,15 @@ class Honeywell(VendorProfile):
                     abbrev={"hw": [], "ext": [], "cfg": [], "ctl": ["cmd"]},
                     name_hints={"EffRmTemp": "zone air temp effective", "EffRmHum": "zone air humidity",
                                 "EffRmCO2": "zone co2", "ExtWmRmTemp": "zone air temp"}),
+        ProductLine("ciper", "CIPer Model 30 / 50 (Niagara 4 edge and plant controllers)",
+                    r"\bCIPer\b|\bWEB-?C30\d{2}|\bWEB-?EAGLE|\bEAGLE-?HAWK",
+                    niagara=True,
+                    notes="Niagara 4 controllers: CIPer 30 is WEB-C3036EPUBNH / WEB-C3036EPVBNH; CIPer 50 is "
+                          "WEB-EAGLENx26ND / WEB-EAGLENx26D, the EAGLEHAWK NX hardware (B-BC, BACnet/IP and MS/TP per "
+                          "its data sheet). BACnet behaviour follows the Niagara driver. Whether one reports Honeywell's "
+                          "17 or Tridium's 36 is not printed anywhere: a CIPer answering 36 is caught as a Niagara "
+                          "station instead. CIPer 30/50 were listed as not compatible with WEBs-N4 4.9.0.198.",
+                    status="LIKELY"),
         ProductLine("supervisor", "WEBs / Optimizer supervisor or Advanced Controller (Niagara)",
                     r"\bWEB-?8000\b|\bWEB-?[0-9]{3,4}\b|\boptimizer\s+(?:supervisor|advanced)|\bN-ADV-|\bWEBs\b",
                     role="supervisor", niagara=True,

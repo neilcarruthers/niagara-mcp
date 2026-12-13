@@ -641,7 +641,7 @@ for _vid, _m, _vend, _line in [(8, "DSC_1616E", "delta", "dsc"), (8, "DSC_R2424E
                                (7, "PXC4.E16", "siemens", "pxc_new"), (7, "PXC100-E.D / HW=V3.00", "siemens", "desigo_px"),
                                (7, "Siemens BACnet Field Panel", "siemens", "apogee_pxc"), (2, "TES Workstation", "trane", "sc"),
                                (364, "ECY-S1000 Rev 1.0A", "distech", "eclypse"), (24, "LGR25", "alc", "me_lgr"),
-                               (28, "BAC-5051E", "kmc", "router"), (17, "PEC BACnet", "honeywell", "pec"), (17, "BACnet Direct", "honeywell", "ebi"), (826, "iSMA-B-8I-IP", "isma", "io"), (10, "AS-P", "schneider", "as"),
+                               (28, "BAC-5051E", "kmc", "router"), (17, "PEC BACnet", "honeywell", "pec"), (17, "WEB-EAGLEN026ND", "honeywell", "ciper"), (17, "CIPer Model 30", "honeywell", "ciper"), (17, "BACnet Direct", "honeywell", "ebi"), (826, "iSMA-B-8I-IP", "isma", "io"), (10, "AS-P", "schneider", "as"),
                                (5, "MS-NAE5510-3", "jci", "metasys_engine"),
                                # Carrier-branded (Vendor_Name "Carrier Corporation", ALC BOOT/MAIN firmware)
                                (16, "XT-RB", "alc", "carrier_ivu"), (16, "TV-ISO-E2", "alc", "carrier_ivu"),
