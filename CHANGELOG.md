@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Honeywell bolt-on: product lines for the PEC BACnet IP controller (`PEC BACnet`, vendor ID 17 per its PICS) and the EBI `BACnet Direct` interface, both seen in internet-scan banners.
 - Docs: weekly-schedule writes to a Niagara station are documented (Tridium support on Niagara Community; JCI FX80 PICS marks Weekly_Schedule / Exception_Schedule writable). JCI guide adds the FX-PC PICS (LIT-12011658: Vendor Name `Johnson Controls, Inc.`, FW 6.2, window 1) and FX80 PICS (LIT-12013160) from Solution Navigator. README lists the extra Tridium Model_Names seen in banners.
 - Fix: Tracer SC / SC+ compat rules compared Trane's two-digit minor as an integer, so `v5.10` (5.1) passed the "before 5.8" check. Thresholds are now 5.80 / 6.00. Found from real SC+ version strings in internet-scan banners, which also confirm the release sits in Application_Software_Version and the firmware field is an OS build (`R24.V5`).
 - ALC bolt-on: Carrier-branded i-Vu / TruVu models seen in internet-scan banners (TV-ISO-E2, i-Vu Link, iVu Open Router, iVu-Exp, i-Vu CCN Router, PSM-IO) now match the carrier_ivu line under vendor ID 16 or 36. Vendor_Name "Carrier Corporation" is still not claimed on its own.

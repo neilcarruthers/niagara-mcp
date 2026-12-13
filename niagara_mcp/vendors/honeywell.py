@@ -63,6 +63,17 @@ class Honeywell(VendorProfile):
         ProductLine("stryker", "Stryker BACnet VAV (CVB4022AS / CVB4024NS)", r"\bCVB40\d{2}|\bstryker\b",
                     notes="Configurable VAV with a fixed AV-1xxx object map; VAV Configuration Wizard or TR75 wall module.",
                     status="VERIFIED"),
+        ProductLine("pec", "Programmable Enhanced BACnet IP Controller (PEC)", r"\bPEC\s+BACnet\b",
+                    notes="BACnet/IP programmable controller. Its PICS (Nov 2020) prints Model 'PEC BACnet', "
+                          "Vendor_Identifier 17, Firmware_Revision '11.01 (build 01)', App SW '11.05 (build 10)', "
+                          "protocol rev 15; internet-scan banners show the same Model_Name.",
+                    status="VERIFIED"),
+        ProductLine("ebi", "Enterprise Buildings Integrator (EBI) BACnet Direct interface", r"\bBACnet\s+Direct\b|\bEBI\b",
+                    role="supervisor",
+                    notes="Honeywell's EBI head-end (a workstation, B-AWS). EBI PICS R410 / R430 / R500 print Vendor ID "
+                          "17; internet-scan banners show Model_Name 'BACnet Direct' under Honeywell. Treat it as a "
+                          "client on the network, not a controller to write to.",
+                    status="LIKELY"),
         ProductLine("irm", "IRM platform (Optimizer/Honeywell Unitary, Honeywell VAV, Spyder Model 5/7, MERLIN NX, "
                            "CPO-R, WEB-RL/RS, PCD7.LR, TR-RS)",
                     IRM_RE,
