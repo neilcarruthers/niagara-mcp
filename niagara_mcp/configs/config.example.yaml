@@ -100,6 +100,8 @@ vendors:
   # Credentials are never stored here: name environment variables that hold them.
   # distech:
   #   api: {url: https://10.0.0.30, user_env: ECLYPSE_USER, password_env: ECLYPSE_PASSWORD, verify_tls: true}
+  # phoenix:   # PLCnext REST; optional api_version (default v1.2; the docs also show v1.1), station_id
+  #   api: {url: https://10.0.0.40, user_env: PLC_USER, password_env: PLC_PASSWORD, api_version: v1.2}
   # jci:      # Metasys ADS/ADX/OAS, REST v6; needs a Metasys user with Access Type = API
   #   api: {url: https://metasys.example.local, user_env: METASYS_USER, password_env: METASYS_PASSWORD}
   #   (verify_tls: false only on a trusted network; or ca_file: path to the controller's certificate.

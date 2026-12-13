@@ -13,9 +13,11 @@ tech the wrong way:
 
 from __future__ import annotations
 
+import http.cookiejar
 import json
 import re
 import ssl
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -132,10 +134,12 @@ class Finding:
 
 
 class ApiError(Exception):
-    def __init__(self, kind: str, message: str):
+    def __init__(self, kind: str, message: str, *, status: int | None = None, reason: str = ""):
         super().__init__(message)
         self.kind = kind
         self.message = message
+        self.status = status  # HTTP status, when the error came from a response
+        self.reason = reason  # the server's own error code (JSON error/reason/message or WWW-Authenticate error=)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -147,7 +151,30 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 # paths a bolt-on may POST to: logins only. Everything that reads uses GET; nothing writes.
 LOGIN_PATHS = (re.compile(r"^/_pxc_api/v[\d.]+/auth/(auth-token|access-token)$"),
-               re.compile(r"^/api/v6/login$"))  # Metasys Server REST API v6
+               re.compile(r"^/api/v6/login$"),  # Metasys Server REST API v6
+               # PLCnext REST sessions. This only opens a read session (a handle that keeps the data calls from
+               # timing out, with stationID and timeout in the body); it changes nothing on the controller.
+               re.compile(r"^/_pxc_api/v[\d.]+/sessions$"))
+
+
+def _error_detail(exc: urllib.error.HTTPError) -> tuple[str, str]:
+    """(reason, text) from an HTTP error response: the server's own error code and a short readable tail."""
+    parts, reason = [], ""
+    www = exc.headers.get("WWW-Authenticate") if exc.headers else None
+    if www:
+        parts.append(f"WWW-Authenticate: {www[:300]}")
+        m = re.search(r'error="?([\w-]+)', www)
+        reason = m.group(1) if m else ""
+    try:
+        data = json.loads(exc.read(4000) or b"{}")
+    except (ValueError, OSError):
+        data = None
+    if isinstance(data, dict):
+        for key in ("error", "reason", "message"):
+            if isinstance(data.get(key), str) and data[key]:
+                parts.append(f"{key}: {data[key][:200]}")
+                reason = reason or data[key][:60]
+    return reason, ("; ".join(parts))
 
 
 class HttpApi:
@@ -161,7 +188,7 @@ class HttpApi:
 
     def __init__(self, base_url: str, *, user: str | None = None, password: str | None = None,
                  token: str | None = None, verify_tls: bool = True, ca_file: str | None = None,
-                 timeout: float = 10.0, allow_http: bool = False):
+                 timeout: float = 10.0, allow_http: bool = False, options: dict | None = None):
         parts = urllib.parse.urlsplit(base_url or "")
         if parts.scheme not in ("http", "https") or not parts.hostname:
             raise ApiError("config", "API url must look like https://10.0.0.30")
@@ -179,26 +206,42 @@ class HttpApi:
                 self.ctx.verify_mode = ssl.CERT_NONE
         else:
             self.ctx = None
-        handlers: list = [_NoRedirect()]
+        # Session cookies (e.g. Distech's ECLYPSERESTSESSIONID) are kept per HttpApi, i.e. per station, so one
+        # controller's session is reused on its next call and never sent to another. Same TLS context as before.
+        self.cookies = http.cookiejar.CookieJar()
+        handlers: list = [_NoRedirect(), urllib.request.HTTPCookieProcessor(self.cookies)]
         if self.ctx is not None:
             handlers.append(urllib.request.HTTPSHandler(context=self.ctx))
         self._opener = urllib.request.build_opener(*handlers)
+        self.options: dict = dict(options or {})  # the vendors.<id>.api section of config.yaml
+        self.lock = threading.RLock()  # for bolt-ons that cache a login on this object
+        self.state: dict = {}  # a bolt-on's cached login (tokens, session ids): never logged
 
-    def _open(self, req: urllib.request.Request, path: str, limit: int):
+    def _open(self, req: urllib.request.Request, path: str, limit: int, login: bool = False):
         try:
             with self._opener.open(req, timeout=self.timeout) as resp:
                 return resp.read(limit), resp.headers.get("Content-Type", "")
         except urllib.error.HTTPError as exc:
-            if exc.code in (401, 403):
-                raise ApiError("auth", f"The controller refused the login (HTTP {exc.code}). Check the user and "
-                                       "password environment variables named in config.yaml.") from None
+            if exc.code in (400, 401, 403, 408):
+                reason, detail = _error_detail(exc)
+                tail = f" Server said: {detail}." if detail else ""
+                if login and exc.code in (401, 403):
+                    raise ApiError("auth", f"The controller refused the login (HTTP {exc.code}). Check the user and "
+                                           f"password environment variables named in config.yaml.{tail}",
+                                   status=exc.code, reason=reason) from None
+                if exc.code in (401, 403):
+                    raise ApiError("auth", f"The controller rejected the request to {path} (HTTP {exc.code}); this "
+                                           "was a data call, not a login. The credentials, token or session was not "
+                                           f"accepted for it (or the account lacks access to it).{tail}",
+                                   status=exc.code, reason=reason) from None
+                raise ApiError("http", f"HTTP {exc.code} from {path}.{tail}", status=exc.code, reason=reason) from None
             if exc.code == 404:
                 raise ApiError("not_found", f"{path} does not exist on this controller (HTTP 404). The firmware may "
                                             "not have this API, or the path differs on this version.") from None
             if 300 <= exc.code < 400:
                 raise ApiError("redirect", f"The controller answered {path} with a redirect (HTTP {exc.code}); "
                                            "redirects are not followed. Check the url (http vs https, port).") from None
-            raise ApiError("http", f"HTTP {exc.code} from {path}") from None
+            raise ApiError("http", f"HTTP {exc.code} from {path}", status=exc.code) from None
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, ssl.SSLError):
                 raise ApiError("tls", f"TLS failed ({getattr(exc.reason, 'reason', None) or exc.reason}). Controllers "
@@ -208,16 +251,28 @@ class HttpApi:
         except (TimeoutError, OSError) as exc:
             raise ApiError("network", f"Could not reach the controller: {exc}") from None
 
-    def login_post(self, path: str, body: dict) -> Any:
-        """POST JSON to a login path (and nowhere else)."""
+    def login_post(self, path: str, body: dict, *, form: bool = False, bearer: bool = False) -> Any:
+        """POST to a login (or session) path and nowhere else. JSON body, or form-encoded with form=True;
+        bearer=True adds the cached Bearer token. A reply that is not JSON comes back as its text."""
         if not any(rx.match(path) for rx in LOGIN_PATHS):
             raise ApiError("refused", f"POST to {path} refused: bolt-ons only POST to login paths.")
-        req = urllib.request.Request(self.base + path, data=json.dumps(body).encode(), method="POST",
-                                     headers={"Content-Type": "application/json", "Accept": "application/json"})
-        raw, _ctype = self._open(req, path, 100_000)
+        headers = {"Accept": "application/json"}
+        if form:
+            data = urllib.parse.urlencode(body).encode()
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            data = json.dumps(body).encode()
+            headers["Content-Type"] = "application/json"
+        if bearer and self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        req = urllib.request.Request(self.base + path, data=data, method="POST", headers=headers)
+        raw, _ctype = self._open(req, path, 100_000, login=not bearer)
+        text = (raw or b"").decode("utf-8", errors="replace").strip()
         try:
-            return json.loads(raw or b"{}")
+            return json.loads(text or "{}")
         except json.JSONDecodeError:
+            if form:
+                return text
             raise ApiError("http", f"{path} did not return JSON") from None
 
     def _headers(self) -> dict:

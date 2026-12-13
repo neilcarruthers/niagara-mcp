@@ -14,6 +14,8 @@ A profile that is not enabled adds nothing: no tags, no checks, no tools output.
 from __future__ import annotations
 
 import importlib
+import json
+import threading
 import os
 import pkgutil
 import re
@@ -160,6 +162,10 @@ def tagging_extras(cfg: Any, info: dict | None) -> dict:
             "name_hints": hints}
 
 
+_API_CACHE: dict = {}
+_API_LOCK = threading.Lock()
+
+
 def api_client(cfg: Any, prof: VendorProfile) -> HttpApi:
     sect: dict = {}
     for k, v in settings(cfg).items():  # the section may sit under the id or an alias (jci / metasys)
@@ -179,9 +185,18 @@ def api_client(cfg: Any, prof: VendorProfile) -> HttpApi:
             raise ApiError("config", f"Environment variable {name} (vendors.{prof.id}.api.{key}) is not set.")
         return val
 
-    return HttpApi(str(opts["url"]), user=env("user_env"), password=env("password_env"), token=env("token_env"),
-                   verify_tls=bool(opts.get("verify_tls", True)), ca_file=opts.get("ca_file"),
-                   timeout=float(opts.get("timeout_s", 10)), allow_http=bool(opts.get("allow_http", False)))
+    key = (prof.id, json.dumps(opts, sort_keys=True, default=str))
+    secrets = (env("user_env"), env("password_env"), env("token_env"))
+    with _API_LOCK:  # one client per station config, so cookies and cached logins survive between tool calls
+        cached = _API_CACHE.get(key)
+        if cached is not None and cached[0] == secrets:
+            return cached[1]
+        api = HttpApi(str(opts["url"]), user=secrets[0], password=secrets[1], token=secrets[2],
+                      verify_tls=bool(opts.get("verify_tls", True)), ca_file=opts.get("ca_file"),
+                      timeout=float(opts.get("timeout_s", 10)), allow_http=bool(opts.get("allow_http", False)),
+                      options=opts)
+        _API_CACHE[key] = (secrets, api)
+        return api
 
 
 def guide_sections(vendor_id: str) -> dict[str, str]:

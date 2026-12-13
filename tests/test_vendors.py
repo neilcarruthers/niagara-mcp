@@ -740,29 +740,93 @@ def t_alc_trane() -> None:
 
 
 class _Pxc(BaseHTTPRequestHandler):
+    """A PLCnext that, like the one in Phoenix staff's traces, wants a session on the versioned variables path."""
+
+    logins = 0
+    sessions = 0
+    refuse_sessions = False
+    posts: list = []
+
     def log_message(self, *a):
         pass
 
-    def _json(self, code, body):
+    def _json(self, code, body, headers=None):
         raw = json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(raw)
 
     def do_POST(self):  # noqa: N802
-        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        raw = self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}"
+        self.posts.append(self.path)
+        if self.path == "/_pxc_api/v1.2/sessions":
+            if self.refuse_sessions or self.headers.get("Authorization") != "Bearer tok123" or b"stationID=" not in raw \
+                    or "x-www-form-urlencoded" not in self.headers.get("Content-Type", ""):
+                return self._json(401, {"error": "invalid_token"})
+            type(self).sessions += 1
+            return self._json(200, {"sessionID": f"sess{type(self).sessions}"})
+        body = json.loads(raw)
         if self.path == "/_pxc_api/v1.2/auth/auth-token" and body.get("scope") == "variables":
             return self._json(200, {"code": "abc", "expires_in": 600})
         if self.path == "/_pxc_api/v1.2/auth/access-token" and body.get("code") == "abc" and body.get("password") == "pw":
-            return self._json(200, {"access_token": "tok123"})
-        return self._json(401, {"error": "invalid_grant"})
+            type(self).logins += 1
+            return self._json(200, {"access_token": "tok123", "expires_in": 3600})
+        return self._json(401, {"error": "invalid_grant"}, {"WWW-Authenticate": 'Bearer error="invalid_grant"'})
 
     def do_GET(self):  # noqa: N802
-        if self.headers.get("Authorization") != "Bearer tok123":
-            return self._json(401, {})
+        if not self.path.startswith("/_pxc_api/v1.2/variables?"):  # the unversioned path never works here
+            return self._json(404, {})
+        if self.headers.get("Authorization") != "Bearer tok123" or "sessionID=sess" not in self.path:
+            return self._json(401, {"error": "invalid_token", "reason": "session required"},
+                              {"WWW-Authenticate": 'Bearer error="invalid_token"'})
         return self._json(200, {"apiVersion": "1.2", "variables": [{"path": "Main.SAT", "value": 13.2}],
                                 "query": self.path})
+
+
+class _Eclypse(BaseHTTPRequestHandler):
+    """Opens a session (Set-Cookie) for a request that carries no session cookie, as an ECLYPSE does."""
+
+    created = 0
+    seen: list = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):  # noqa: N802
+        want = "Basic " + base64.b64encode(b"tech:pw").decode()
+        if self.headers.get("Authorization") != want:
+            self.send_response(401)
+            self.end_headers()
+            return
+        self.seen.append(self.headers.get("Cookie", ""))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        if "ECLYPSERESTSESSIONID=" not in self.headers.get("Cookie", ""):
+            type(self).created += 1
+            self.send_header("Set-Cookie", f"ECLYPSERESTSESSIONID=s{type(self).created}; HttpOnly")
+        self.end_headers()
+        self.wfile.write(b'{"ok": true}')
+
+
+def t_eclypse_cookie() -> None:
+    print("ECLYPSE session cookie")
+    srv = HTTPServer(("127.0.0.1", 0), _Eclypse)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        api = HttpApi(base, user="tech", password="pw", allow_http=True)
+        for _ in range(4):
+            api.get("/api/rest/v1/info")
+        check(_Eclypse.created == 1 and all("ECLYPSERESTSESSIONID=s1" in c for c in _Eclypse.seen[1:]),
+              "ECLYPSE: four calls share one controller session (cookie reused)", f"sessions={_Eclypse.created}")
+        HttpApi(base, user="tech", password="pw", allow_http=True).get("/api/rest/v1/info")
+        check(_Eclypse.created == 2, "ECLYPSE: a second client (station) does not reuse the first one's cookie",
+              f"sessions={_Eclypse.created}")
+    finally:
+        srv.shutdown()
 
 
 def t_api_actions() -> None:
@@ -773,9 +837,45 @@ def t_api_actions() -> None:
     try:
         ph = vendors.registry()["phoenix"]
         act = {a.name: a for a in ph.api_actions}["read_variables"]
-        r = act.run(HttpApi(base, user="viewer", password="pw", allow_http=True), {"paths": ["Main.SAT"]})
-        check(r["variables"][0]["value"] == 13.2 and "pathPrefix=Arp.Plc.Eclr%2F" in r["query"],
-              "PLCnext: two-step login, then a bearer-token read", str(r))
+        api = HttpApi(base, user="viewer", password="pw", allow_http=True)
+        r = act.run(api, {"paths": ["Main.SAT"]})
+        check(r["variables"][0]["value"] == 13.2 and "pathPrefix=Arp.Plc.Eclr%2F" in r["query"]
+              and r["query"].startswith("/_pxc_api/v1.2/variables?") and "sessionID=sess1" in r["query"],
+              "PLCnext: login, 401 on the versioned read, session opened, retry succeeds", str(r))
+        act.run(api, {"paths": ["Main.SAT"]})
+        check(_Pxc.logins == 1 and _Pxc.sessions == 1,
+              "PLCnext: token and session cached across two reads", f"logins={_Pxc.logins} sessions={_Pxc.sessions}")
+        # a controller that forgets the token: one more login, then the session is opened again
+        api.state["plcnext"]["token"] = "stale"
+        act.run(api, {"paths": ["Main.SAT"]})
+        check(_Pxc.logins == 2 and _Pxc.sessions == 2, "PLCnext: a stale cached token triggers one re-login",
+              f"logins={_Pxc.logins} sessions={_Pxc.sessions}")
+        try:
+            act.run(HttpApi(base, user="viewer", password="pw", allow_http=True, options={"api_version": "v1.1"}),
+                    {"paths": ["Main.SAT"]})
+        except ApiError:
+            pass  # this fake only serves v1.2; what matters is which version was asked for
+        check("/_pxc_api/v1.1/auth/auth-token" in _Pxc.posts, "PLCnext: api_version option sets the version used",
+              str(_Pxc.posts[-2:]))
+        r = act.run(HttpApi(base, user="viewer", password="pw", allow_http=True),
+                    {"paths": ["Arp.Plc.Eclr/MainInstance.Arr[2; 4; 6-8]", "A.B[3].C"]})
+        check("%5B2%3B+4%3B+6-8%5D" in r["query"], "PLCnext: array element syntax accepted", r["query"])
+        try:
+            act.run(HttpApi(base, user="viewer", password="pw", allow_http=True), {"paths": [f"V{i}" for i in range(201)]})
+            check(False, "PLCnext: too many paths gives a clear error")
+        except ApiError as exc:
+            check(exc.kind == "params" and "201" in exc.message and "at most 200" in exc.message,
+                  "PLCnext: too many paths gives a clear error", exc.message)
+        _Pxc.refuse_sessions = True
+        try:
+            act.run(HttpApi(base, user="viewer", password="pw", allow_http=True), {"paths": ["Main.SAT"]})
+            check(False, "PLCnext: a rejected read gives an error")
+        except ApiError as exc:
+            m = exc.message
+            check(exc.kind == "auth" and "data call, not a login" in m and "invalid_token" in m
+                  and "session required" in m and "refused the login" not in m,
+                  "PLCnext: error names the server's reason and is not called a login refusal", m)
+        _Pxc.refuse_sessions = False
         try:
             act.run(HttpApi(base, user="viewer", password="bad", allow_http=True), {"paths": ["Main.SAT"]})
             check(False, "PLCnext: bad password refused")
@@ -1010,6 +1110,7 @@ if __name__ == "__main__":
     t_bolt_ons_v16()
     t_alc_trane()
     t_api_actions()
+    t_eclypse_cookie()
     t_fieldtools()
     t_hints_compat()
     print()
