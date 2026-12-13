@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.8.0 (2026-12-13)
 
 - Docs: Model_Name `ENS-1` identified as Schneider's I/A Series G3 Enterprise Network Server (a Niagara AX supervisor), not a Distech product.
 - New `fox_hello` tool (Niagara stations, off by default: `fox: {enabled: true}`): sends the pre-login Fox hello and reports the station's licence brandId, Niagara build, station name, licence host ID, Java VM, OS and time zone; stored, shown in `device_inventory`, and a change of build, brand, host ID or name is recorded as an identity change. Never logs in.
