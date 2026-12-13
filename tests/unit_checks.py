@@ -641,7 +641,11 @@ for _vid, _m, _vend, _line in [(8, "DSC_1616E", "delta", "dsc"), (8, "DSC_R2424E
                                (7, "Siemens BACnet Field Panel", "siemens", "apogee_pxc"), (2, "TES Workstation", "trane", "sc"),
                                (364, "ECY-S1000 Rev 1.0A", "distech", "eclypse"), (24, "LGR25", "alc", "me_lgr"),
                                (28, "BAC-5051E", "kmc", "router"), (826, "iSMA-B-8I-IP", "isma", "io"), (10, "AS-P", "schneider", "as"),
-                               (5, "MS-NAE5510-3", "jci", "metasys_engine")]:
+                               (5, "MS-NAE5510-3", "jci", "metasys_engine"),
+                               # Carrier-branded (Vendor_Name "Carrier Corporation", ALC BOOT/MAIN firmware)
+                               (16, "XT-RB", "alc", "carrier_ivu"), (16, "TV-ISO-E2", "alc", "carrier_ivu"),
+                               (16, "iVu Open Router", "alc", "carrier_ivu"), (16, "i-Vu CCN Router", "alc", "carrier_ivu"),
+                               (16, "PSM-IO", "alc", "carrier_ivu"), (16, "iVu-Exp", "alc", "carrier_ivu")]:
     _h = _vendors.detect({"vendor_id": _vid, "model": _m})
     check(bool(_h) and _h[0]["id"] == _vend and _h[0]["line"] is not None and _h[0]["line"].key == _line,
           f"{_m!r} -> {_vend}/{_line}", str(_h[:1]))

@@ -48,6 +48,9 @@ class AutomatedLogic(VendorProfile):
     # value was found in print and 16 would also claim every other Carrier BACnet product.
     vendor_ids = (24,)
     model_vendor_ids = (36, 16)  # Carrier-branded i-Vu / Open controllers probably report 16 (not claimed)
+    # Carrier-branded controllers answer Vendor_Name "Carrier Corporation" with ALC's BOOT/MAIN firmware string
+    # (internet-scan banners, Dec 2026: XT-RB, TV-ISO-E2, PSM-IO, iVu Open Router). The name is not matched here, for
+    # the same reason 16 is not claimed (it would take every Carrier product); they are found by model under 16 or 36.
     vendor_name_re = r"automated\s*logic|\bALC\b"
     product_lines = (
         ProductLine("carrier_vav_zone2", "Carrier VAV Zone II (OPN-VAVB1-02 / OPN-VAVB3-02, i-Vu)", r"\bOPN-VAVB[13]",
@@ -58,7 +61,7 @@ class AutomatedLogic(VendorProfile):
                           "operator lock is driving space temperature.",
                     status="VERIFIED", name_hints=CARRIER_VAV_HINTS),
         ProductLine("carrier_ivu", "Carrier i-Vu XT / TruVu (XT-RB / XT-LB, TV-MPC, TV-UC, TV-CLB-E2 / TV-CRB-E2)",
-                    r"\bXT-[RL]B\b|\bTV-(MPC|UC\d|C[LR]B-E2\b)",
+                    r"\bXT-[RL]B\b|\bTV-(MPC|UC\d|C[LR]B-E2\b|ISO-E2\b)|\bi-?Vu\b|\bPSM-IO\b",
                     notes="Shares ALC behaviour: the Carrier and ALC BACnet integration guides carry the same text "
                           "(priority 16 default, @n, COV refresh rules, drv_fwex drivers) [VERIFIED]. That a TruVu "
                           "model is the same hardware as an OptiFlex model is not stated anywhere [LIKELY]. XT-RB: "

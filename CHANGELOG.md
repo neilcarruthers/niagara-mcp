@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- ALC bolt-on: Carrier-branded i-Vu / TruVu models seen in internet-scan banners (TV-ISO-E2, i-Vu Link, iVu Open Router, iVu-Exp, i-Vu CCN Router, PSM-IO) now match the carrier_ivu line under vendor ID 16 or 36. Vendor_Name "Carrier Corporation" is still not claimed on its own.
 - **Niagara 4 identity from real stations:** internet-scan banners show N4 stations report Model_Name `Niagara4 Station`
   (no space), Vendor_Name `Tridium`, firmware the dotted build and software `Tridium <build>`; the simulator profile now
   matches. Phoenix's PICS shows the ILC 2050 BI reports Vendor Name `Tridium` (it is a Niagara station), noted in the guide.
