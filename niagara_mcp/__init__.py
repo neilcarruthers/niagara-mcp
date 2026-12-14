@@ -1,3 +1,3 @@
 """niagara-mcp: an MCP server for Niagara 4 JACEs and other BACnet/IP controllers."""
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"
