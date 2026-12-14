@@ -140,7 +140,7 @@ class Siemens(VendorProfile):
                                             "documented)",
                             "cov": "DS-COV-A/B, DS-COVP-A/B, DS-COVU-A/B (PXC3/DXR2 PICS)"}),
         ProductLine("desigo_px", "Desigo PX automation station (PXC..D, PX Modular/Compact; Xworks Plus)",
-                    r"\bPXC\d{2,3}(-E)?\.D\b|\bPXC001\.D\b",
+                    r"\bPXC\d{2,3}(-E)?\.D\b|\bPXC001\.D\b|\bPXC(64|128)-U\b|\bPXA[34]0-W\d",  # PX Modular + BACnet/IP module
                     notes="Desigo V6 PICS: BACnet 1.12. Limits per PXC..D: 1400 COV server subscriptions, "
                           "4000 BACnet objects, trend buffers 64 KB. The Device object carries proprietary "
                           "properties SysSta (system status), OoServ (RUN/STOP), MemStc (memory statistics); "
@@ -191,7 +191,7 @@ class Siemens(VendorProfile):
                             "cov": "DS-COV-A/B, DS-COVU-A/B",
                             "priorities": APOGEE_PRIORITIES,
                             "priorities_status": APOGEE_PRIORITIES_STATUS}),
-        ProductLine("desigo_cc", "Desigo CC management platform", r"\bDesigo\s*CC\b", role="supervisor",
+        ProductLine("desigo_cc", "Desigo CC management platform", r"\bDesigo\s*CC\b|^Insight$", role="supervisor",
                     notes="Not Niagara. BACnet client/workstation (window 32 in the Desigo PICS). Supports Desigo PX "
                           "2.37+ over BACnet/IP. Web Service Interface: OAuth2 password grant at /token, /heartbeat, "
                           "10 min session timeout, SignalR push.",

@@ -136,6 +136,8 @@ Biggest Metasys gotcha for niagara-mcp: a BACnet client normally sees only the e
 - BACnet/IP and BACnet/SC share one BACnet Integration object capped at 150 devices combined (lower than the SNE2200's 200 IP devices on the same page - a JCI inconsistency). Add an MS/TP repeater above 50 JCI devices on a trunk [VERIFIED 60].
 - JCI's third-party device requirements: MS/TP master, protocol rev 4+, B-SA or B-SS; highly desired: MS/TP at 38,400 or faster, APDU above 200 on MS/TP and 1024+ on IP, IP segmentation, RPM, SubscribeCOV, WPM. "As few as five devices can create significant performance issues" [VERIFIED 56].
 
+- **Live reads (Home Assistant BACnet integration telemetry, Dec 2026)** [VERIFIED 143]: Metasys engines answered `MS-NAE3511-1` (Vendor_Name `JCI`, `2.2.0.5100`), `MS-NAE3510-1` (`Johnson Controls`, `6.1.0.3200`) and `M4-SNE10501-0` (`Johnson Controls`, `14.1.0.1788`): the `-0`/`-1` order-code suffix is part of Model_Name, as with the FX-PC. No FX-PC or FX80 appeared.
+
 ## Programming workflow
 
 ### FX-PC with CCT [VERIFIED 5][6][17][18]
@@ -508,3 +510,4 @@ Metasys site (integrating with niagara-mcp):
 140. Facility Explorer Supervisory Controller PICS, LIT-12013160, November 2023 (Solution Navigator; dealer login): file "PICS_FX Superv Ctrl Prot Implem Conform Statement_12013160_11 2023.pdf" on files.hvacnavigator.com
 141. FX Supervisory Controller PICS, LIT-12011047, issued 2014-02-14 (Solution Navigator; dealer login): https://files.hvacnavigator.com/p/12011047.pdf
 142. Johnson Controls, Facility Explorer Field Controller Packages 6.0.0.289 (.jcpkg, CCT device packages; Cochrane Tech Services download): device bundles and FX-PCA2611 6.2.2.6 firmware package. Read by Neil's permission; not redistributed.
+143. CervezaStallone/home-assistant-bacnet-integration, .github/tested_devices.json (telemetry from users' installs: Vendor_Name, Model_Name, Firmware_Revision as read), Dec 2026: https://github.com/CervezaStallone/home-assistant-bacnet-integration

@@ -58,6 +58,8 @@ Trane names objects as spaced English phrases with meaningful suffixes (Local / 
 - One BBMD per subnet; UDP ports must match across SC+s [VERIFIED 8]. Symbio 800: enable its BBMD only if it is the only BACnet/IP device on its subnet [VERIFIED 17].
 - Not documented: Max Master, bias and EOL details for Trane links.
 
+- **Live reads**: HVAC-Network-Scanner's field-verified profiles (2026-04-20) key on Vendor_Name `The Trane Company` with Model_Name `Tracer SC+`, `Tracer SC`, `Symbio 400-500`, `Symbio 700-800`, `UC400`, `UC600` and `TES Workstation` (a Tracer Ensemble workstation that rejects ReadPropertyMultiple) [LIKELY 37: a third party's code built from real devices]. Home Assistant BACnet integration telemetry adds `Tracer Summit Enhanced BCU (BMTX), M2` with Firmware_Revision `17.073` [VERIFIED 38]. All of these match a product line. Still unread: where a Symbio puts its release (Application_Software_Version or Firmware_Revision).
+
 ## Programming workflow
 
 1. Tracer TU connects by USB (best), LAN to a system controller (port 80, 443 for HTTPS), BACnet Discovery, Single Link Access through a UC800 (fw 5.24+), or the TU Communication Adapter through a zone sensor [VERIFIED 15].
@@ -270,3 +272,4 @@ Naming grammar [VERIFIED pattern 2-8,17]: `Local` = hard-wired sensor; `BAS` = w
 35. Steve Karg BACnet capture library, plugfest-2011-trane-1.pcap (decoded ReadProperty acks): https://kargs.net/captures/
 36. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)
 37. jamesccupps/HVAC-Network-Scanner (MIT), hvac_scanner/device_profiles.py, entries marked "field-verified 2026-04-20": https://github.com/jamesccupps/HVAC-Network-Scanner (third-party field report, single author)
+38. CervezaStallone/home-assistant-bacnet-integration, .github/tested_devices.json (telemetry from users' installs: Vendor_Name, Model_Name, Firmware_Revision as read), Dec 2026: https://github.com/CervezaStallone/home-assistant-bacnet-integration

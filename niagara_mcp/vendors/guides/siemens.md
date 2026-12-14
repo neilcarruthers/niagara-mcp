@@ -220,6 +220,8 @@ niagara-mcp writes at priority 8 by default. On Siemens that is the **operator**
 - **Building X Openness** (cloud, not on-premises): OAuth2 client credentials at `https://eu.buildingx.siemens.com/oauth/token`, bearer JWT valid 86,400 s; base `https://eu.buildingx.siemens.com/api/openness/<service>/`; old `api.bpcloud.siemens.com` until 31 Mar 2027 [VERIFIED 32].
 - Modbus TCP/RTU and KNX PL-Link are PXC4/5/7 interfaces [VERIFIED 36].
 
+- **Live reads (Home Assistant BACnet integration telemetry, Dec 2026)** [VERIFIED 77]: PXC4/5/7 answer Firmware_Revision as a plain dotted build with no `FW=` prefix and no suffix: `PXC4.E16` `02.22.233.30`, `PXC4.E16-2` `02.23.273.19`, `PXC4.E16S` `02.23.273.22`, `PXC5.E24` `02.23.273.19`, `PXC7.E400L` `02.24.314.2`, `PXC7.E400M` `02.21.194.36`, `PXC7.E400S` `02.23.273.16`; `DXR2.E18-1` `01.22.273.16`; `PXC3.E75A-1` `v01.21`. Desigo PX keeps the long form, with the hardware in Model_Name: `PXC100-E.D / HW=V3.00` with `FW=V6.30.026 / SBC=15.01 / FLI=06.30 / BBI=13.06 / LWI=01.10 / PMC=01.30 / STF=01.20`, `PXC001-E.D / HW=V4.01` (`FW=V6.30.066L KNX S-mode / ...`), and PX Modular as `PXC64-U + PXA30-W2 / HW=V2.00` (`FW=V6.00.314 / ...`), now matched by the desigo_px line together with `PXA40-W2`. Others seen: Climatix `C400`, `C600`, `POL908` (`11.xx`), `POS3.57` / `POS3.67` (`FW=04.60.01.13:BL=...`), `OMNI1`; Vendor_Name `Siemens Building Technologies` or `Siemens Switzerland Ltd.`
+
 ## Commissioning checklist
 
 1. Find out the ALN protocol (P2 or BACnet) and UDP port (5033 or 47808) before scanning an APOGEE site; scan the other port if panels are missing [VERIFIED 28,53].
@@ -334,3 +336,4 @@ niagara-mcp writes at priority 8 by default. On Siemens that is the **operator**
 74. Desigo V6.00 BACnet PICS and older CM110665en_06_001: https://www.bacnetinternational.net/catalog/manu/siemens/Desigo V6.00 PICS.pdf ; https://www.bacnetinternational.net/catalog/manu/siemens/CM110665en_06_001.pdf
 75. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)
 76. jamesccupps/HVAC-Network-Scanner (MIT), hvac_scanner/device_profiles.py, entries marked "field-verified 2026-04-20": https://github.com/jamesccupps/HVAC-Network-Scanner (third-party field report, single author)
+77. CervezaStallone/home-assistant-bacnet-integration, .github/tested_devices.json (telemetry from users' installs: Vendor_Name, Model_Name, Firmware_Revision as read), Dec 2026: https://github.com/CervezaStallone/home-assistant-bacnet-integration

@@ -129,6 +129,8 @@ All [VERIFIED].
 - IRM Unitary/VAV BACnet/IP: UDP port is fixed at 47808; other ports cannot be configured [VERIFIED 28].
 - Sub-buses: Sylk and Modbus RTU (client) on Unitary/VAV; MERLIN NX uses Modbus RTU for wall modules, I/O and VAV dampers and Sylk for TR40x/TR42x [VERIFIED 5][6][4].
 
+- **Live reads (Home Assistant BACnet integration telemetry, Dec 2026)** [VERIFIED 59]: a classic Spyder answered Vendor_Name `Honeywell International Inc.`, Model_Name **`Spyder`** and Firmware_Revision `1.00 (build 7)`, which matches the model name in the Spyder Tool's code [57]; the vendor ID was not part of the telemetry. Also seen: `CP-IPC` (ComfortPoint Open plant controller, Firmware_Revision `CP-IPC 2.1.10`, Vendor_Name `Honeywell International Inc.`), and `XLWeb2` (XL Web II, `12-02-04`). The CP-IPC reports its own firmware string, not a Niagara build, while the CIPer Model 30 package (whose platform is also called `IPC`) runs Niagara 4.11; whatever hardware they share, their BACnet identities come from different software, so do not carry one over to the other. Neither has a product line; both match Honeywell by name.
+
 ## Programming workflow
 
 ### Classic Spyder (Spyder Tool, guide 31-00089-02) [VERIFIED 19]
@@ -385,3 +387,4 @@ All [VERIFIED].
 56. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)
 57. Honeywell Spyder Tool 4.11.0.142 (Cochrane Tech Services download, Aug 2022): honeywellBacnetSpyder.jar 4.11.0.9.4.50, classes BacnetSpyderConfigObjectSettings (vendor ID, vendor name, Model_Name per model) and BBacnetSpyder. Read by Neil's permission; not redistributed.
 58. Honeywell CIPer Model 30 Tool v4.11.0.1.2.380 (Cochrane Tech Services download, Jun 2023): Niagara dists and modules (modules_update.tar.gz) and the bundled data sheet 31-00236 / installation instructions 31-00183. Read by Neil's permission; not redistributed.
+59. CervezaStallone/home-assistant-bacnet-integration, .github/tested_devices.json (telemetry from users' installs: Vendor_Name, Model_Name, Firmware_Revision as read), Dec 2026: https://github.com/CervezaStallone/home-assistant-bacnet-integration

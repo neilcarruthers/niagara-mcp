@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Live Model_Name / Firmware_Revision strings for Siemens, Honeywell, Trane, Schneider, Distech, iSMA, JCI and Reliable added to the guides from published scan data; Siemens PX Modular (`PXC64-U + PXA30-W2`, `PXA40-W2`) and Desigo CC `Insight`, and a bare Schneider `AS`, now match product lines.
 - Delta: Model_Name and Firmware_Revision from live current controllers (Home Assistant BACnet integration telemetry): V4 controllers report Firmware_Revision `8.0.0.<family>.1.<build>`, V3 a bare build number; the Wi-Fi thermostat `eZNT-Wi-T304CHM` now matches the eZNT line; new warning for enteliBUS 3.40 builds below 612850 (CVE-2019-9569, Delta SecB0001). V4 controllers keep the release in Application_Software_Version (`4.19.0.266 (4180-001)`, confirmed from scan banners); new warnings for Delta SecB0015 (V4 before 4.21.0.322, O3 before 4.19.1.3) and info for SecB0016 (Red5-PLUS / O3-EDGE Brotli, Node-RED only).
 - Honeywell: the Spyder Tool's code gives classic BACnet Spyder Vendor_Identifier 17 and Model_Name `Spyder`, `SpyderRelays` or `Stryker`; `SpyderRelays` now matches the Spyder line.
 - Honeywell CIPer Model 30: a Niagara 4.11 station with Tridium's stock BACnet module and no brand-setting step, so expect 36 / `Niagara4 Station` (read from Honeywell's tool package).

@@ -205,6 +205,8 @@ The bolt-on checks the device-side ones against reported firmware (`compat_v8_rc
 - Modbus RTU/TCP master and slave on MACH-ProSys [VERIFIED 10]; Modbus on MACH-ProView router models only [VERIFIED 8].
 - Default credentials: user **"longview" with a blank password** on the RC-FLEX host and RC-Toolkit on MACH-ProView; MACH-ProView Wi-Fi SSID "MACH-ProView_Wi-Fi" [VERIFIED 8, 12]. Treat as a security finding.
 
+- **Live reads (Home Assistant BACnet integration telemetry, Dec 2026)** [VERIFIED 25]: `MACH-ProSys` `8.31.5|01,10|01,07|`, `MACH-ProWebSys` `8.30|01,10`, `MACH-ProWebCom` `8.31.4` and `7.80`, and `MACH-ProZone MPZ-88` `8.05.4` (Vendor_Name `Reliable Controls Corporation`). Firmware_Revision is the release, sometimes followed by `|`-separated module versions; the parser reads the leading number.
+
 ## Commissioning checklist
 
 1. Confirm vendor ID 35 and the model; read Max APDU (62) and Segmentation_Supported (107) since no PICS is published [VERIFIED 1, 2].
@@ -266,3 +268,4 @@ The bolt-on checks the device-side ones against reported firmware (`compat_v8_rc
 22. Reliable Controls support FAQ (RC-Studio and other vendors' controllers): https://reliablecontrols.com/support
 23. Steve Karg BACnet capture library, TestRun4_-_Outside_of_Router.pcap and part_softdel-BTL_00000_20061004114152.pcap (decoded I-Am / ReadProperty acks): https://kargs.net/captures/
 24. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)
+25. CervezaStallone/home-assistant-bacnet-integration, .github/tested_devices.json (telemetry from users' installs: Vendor_Name, Model_Name, Firmware_Revision as read), Dec 2026: https://github.com/CervezaStallone/home-assistant-bacnet-integration

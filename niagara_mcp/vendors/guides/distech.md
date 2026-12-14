@@ -261,6 +261,8 @@ Further endpoint titles in the wiki that the bolt-on does not call [VERIFIED 5 t
 - Client ID / Client Secret plus a Gateway ID. 15-minute history interval recommended.
 - Names: Atrius Facilities, Eclypse Facilities (formerly Eclypse Building Intelligence), EC-Net Facilities.
 
+- **Live reads (Home Assistant BACnet integration telemetry, Dec 2026)** [VERIFIED 46]: ECLYPSE Model_Name carries a revision suffix: `ECY-303 Rev 1.0A`, `ECY-S1000 Rev 1.0A`, `ECY-TU203 Rev 1.0A`, `ECY-APEX Rev 1.0A`, plus `ECY-253-BI`, `ECY-S1000-BI`; Firmware_Revision is the ECLYPSE build (`1.22.22026.1`, `1.22.23149.1`, `1.19.23041.871`). Vendor_Name `Distech Controls` or `Distech Controls, Inc.` All match the eclypse line.
+
 ## Commissioning checklist
 
 1. ECB: set the MAC on DIP switches 1-7 (switch 8 OFF), 1-127, then power-cycle; or leave all OFF and set it from an EC-Smart-Vue [VERIFIED 11].
@@ -348,3 +350,4 @@ Further endpoint titles in the wiki that the bolt-on does not call [VERIFIED 5 t
 43. ECB-VAV datasheet (Cochrane copy): https://www.cochranesupply.com/media/assets/product/documents/Distech/ECB-VAV.pdf
 44. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)
 45. ECY-400 Series Installation Guide, Device Information example: https://docs-be.distech-controls.com/bundle/ECY-400-Series_IG/raw/resource/enus/ECY-400-Series_IG.pdf
+46. CervezaStallone/home-assistant-bacnet-integration, .github/tested_devices.json (telemetry from users' installs: Vendor_Name, Model_Name, Firmware_Revision as read), Dec 2026: https://github.com/CervezaStallone/home-assistant-bacnet-integration
