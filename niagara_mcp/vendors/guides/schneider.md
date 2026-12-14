@@ -172,6 +172,8 @@ niagara-mcp writes at priority 8 by default. On EBO that is the WorkStation **Fo
 - Other ways EBO serves data: BACnet, Modbus slave / TCP, MQTT (3.2+), LonWorks, SNMP v3 [VERIFIED 53].
 - niagara-mcp has **no Schneider API actions**: EWS is SOAP over POST with Digest auth (its HTTP client does Basic/Bearer GET only), and the REST gateway is a separately licensed product.
 
+- **Live reads (Home Assistant BACnet integration telemetry, Dec 2026)** [VERIFIED 69]: an automation server answered Model_Name **`AS`** with Firmware_Revision `Server 3.0.1.104`; two older ones answered `SmartStruxure` with `2.20.1.4` and `2.22.1.7` (StruxureWare 2.x); a room controller `RP-C-16A-F-230V` with `3.03.01.02101`; and `spaceLYnk` with `0.6.0`. A bare `AS` now matches the AS line; `SmartStruxure` stays at vendor level because the string alone does not say AS or Enterprise Server.
+
 ## Commissioning checklist
 
 1. Decide site-wide BACnet write priorities in the ES Interface Manager before engineering; note Force = 8, b3 Script = 10, default = 16; on Continuum, graphics = 8, Plain English = 10, schedules = 16 [VERIFIED 13,14,15,54,55].
@@ -286,3 +288,4 @@ niagara-mcp writes at priority 8 by default. On EBO that is the WorkStation **Fo
 66. SE KB: Setpoints and commands from Niagara objects not being sent (R2) - https://community.se.com/t5/Building-Automation-Knowledge/Setpoints-and-Commands-from-Niagara-objects-are-not-being/ta-p/2514
 67. Steve Karg BACnet capture library, tac-plugfest-epics.txt (EPICS text from a TAC/Continuum plugfest; the CyberStation build string is dated 20060929): https://kargs.net/captures/
 68. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)
+69. CervezaStallone/home-assistant-bacnet-integration, .github/tested_devices.json (telemetry from users' installs: Vendor_Name, Model_Name, Firmware_Revision as read), Dec 2026: https://github.com/CervezaStallone/home-assistant-bacnet-integration

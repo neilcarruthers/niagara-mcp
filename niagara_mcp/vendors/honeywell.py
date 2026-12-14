@@ -20,8 +20,11 @@ from .base import CheckContext, Finding, HealthPoint, ProductLine, VendorProfile
 FACTORY_INSTANCE = 4194302
 
 # Model strings are the orderable numbers on the BTL listings (25150, 24379, 31243, 30327 for Spyder; 30468,
-# 31122, 31228, 30107-1 for IRM). No PICS prints Model_Name, so what a live device reports is UNVERIFIED.
-SPYDER_RE = (r"\bP[UV]B\d{4}|\b(?:CP-|CLLY)[UV]B\d{4}|\bCLB\d{4}S|"
+# 31122, 31228, 30107-1 for IRM). No PICS prints Model_Name. The Spyder Tool's own configuration-object table
+# (honeywellBacnetSpyder 4.11.0.9.4.50, BacnetSpyderConfigObjectSettings) gives Model_Name "Spyder" for the
+# BACnet and Micro BACnet models, "SpyderRelays" for one BACnet model and "Stryker" for the Stryker wizard models,
+# all with Vendor_Identifier 17 [LIKELY: read from the tool's code, not from a live device].
+SPYDER_RE = (r"\bP[UV]B\d{4}|\b(?:CP-|CLLY)[UV]B\d{4}|\bCLB\d{4}S|\bSpyderRelays\b|"
              r"^(?!.*\b(?:spyder|model)\s*(?:model\s*)?[57]\b).*\bspyder\b")
 IRM_RE = (r"\bUNI?-R[SL]\d|\bPC-RL\d|\bVAA-VA|\b(?:WEB|CPO)-VA\d|\bCLMEVA\d|\bCLMER[LS]|\bCPO-R[LS]|"
           r"\bWEB-R[LS]\d|\bAL-R[LS]\d|\bPCD7\.LR[LS]\d|\bTR-RS\d|\bspyder\s*(?:model\s*)?[57]\b|\bIRM\b")
@@ -31,7 +34,8 @@ class Honeywell(VendorProfile):
     id = "honeywell"
     name = "Honeywell (WEBs / Optimizer / Spyder / IRM)"
     # 17 = "Honeywell Inc." on the ASHRAE list [VERIFIED]; the IRM N4, CPO-R and CPO-VAV2A PICS print 17 as the
-    # Vendor_Identifier [VERIFIED]; for classic Spyder it is still assumed, so detection also uses names and models.
+    # Vendor_Identifier [VERIFIED]; for classic Spyder the Spyder Tool's code sets 17 for every BACnet model [LIKELY],
+    # still unread on a live device, so detection also uses names and models.
     vendor_ids = (17,)
     vendor_name_re = r"\bhoneywell\b|\bcentraline\b"
     product_lines = (

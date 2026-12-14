@@ -278,6 +278,8 @@ General rule: object names on iSMA devices are positional or app-defined, never 
 - BACnet/IP and Modbus RTU client exist; no REST/MQTT API documentation found [UNVERIFIED].
 - VAV14-IP app is also mapped to Modbus registers (same object table) [VERIFIED 42].
 
+- **Live reads (Home Assistant BACnet integration telemetry, Dec 2026)** [VERIFIED 60]: `iSMA-B-MIX18-IP` with Firmware_Revision `6.5.3` and Vendor_Name **`Global Control 5 S.A.`** (also `Global Control 5`), and `RAC18-IP` (`1.10.0.10315`) with Vendor_Name `iSMA CONTROLLI S.p.A.`. So iSMA hardware can report the parent company's name; both match the bolt-on.
+
 ## Commissioning checklist
 
 **MAC36NL / MAC36PRO**
@@ -410,3 +412,4 @@ General rule: object names on iSMA devices are positional or app-defined, never 
 57. AJ Bell news, IMI completes acquisition of iSMA CONTROLLI (1 Dec 2026) - https://www.ajbell.co.uk/news/articles/brief-imi-completes-acquisition-italy-based-isma-controlli
 58. Tridium Niagara BACnet guide, docBacnet (Cochrane copy; partial read) - https://www.cochranesupply.com/media/assets/product/documents/Tridium/docBacnet.pdf
 59. Shodan BACnet banners / product facet for query 'bacnet', retrieved 2026-12-13: https://www.shodan.io/search/facet?query=bacnet&facet=product (a third party's aggregate of what internet-exposed devices report as Model_Name; strings only, no hosts)
+60. CervezaStallone/home-assistant-bacnet-integration, .github/tested_devices.json (telemetry from users' installs: Vendor_Name, Model_Name, Firmware_Revision as read), Dec 2026: https://github.com/CervezaStallone/home-assistant-bacnet-integration

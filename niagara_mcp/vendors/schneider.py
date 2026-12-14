@@ -32,7 +32,7 @@ TRC_WRITE_NOTE = ("SXWTRC room controllers store writes at priorities 1-3 in EEP
                   "BACnet Integration Guide 998-23139901-1): repeated writes at 1-3 wear the memory, so keep "
                   "writes.priority at 4-16 for these devices.")
 
-AS_RE = r"\bAS-[PB]\b"  # AS-P, AS-P-NL, AS-P-S, AS-B-24H, AS-B-36-P, AS-P-3, AS-P-L-3 ...
+AS_RE = r"\bAS-[PB]\b|^AS$"  # a bare "AS": Model_Name of an automation server on 3.0 (live read)  # AS-P, AS-P-NL, AS-P-S, AS-B-24H, AS-B-36-P, AS-P-3, AS-P-L-3 ...
 # BTL 31545 / 31591 list the server models only as "ES" and "CS" and no PICS prints Model_Name, so a real server
 # may report a string this pattern misses (not changed: needs a live read).
 SERVER_RE = r"\b(Enterprise|Edge)\s*Server\b|\bEBO\b|\bBuilding\s*Operation\b"
