@@ -47,7 +47,15 @@ Background: Phoenix bought SYSMIK GmbH Dresden in 2015; that is why the factory 
 - MS/TP master baud rates 9600, 19200, 38400, 57600, 76800, 115200 [VERIFIED 32]. Not documented: MS/TP MAC range, max master, bias/termination switches. These are set in the Niagara MS/TP network as on any Niagara 4 host [UNVERIFIED].
 
 ### ILC 2250 BI and CATAN C1
-- Not documented: default IP, credentials, MS/TP settings. Do not assume the ILC 2050 BI values (192.168.1.1, `sysmik` / `intesa`) carry over to the 2250 BI [UNVERIFIED]. This is the line new jobs will get, and it has no BTL listing.
+- ILC 2250 BI(-L) defaults, from the user manual UM EN ILC 2250 BI rev 02 (2026-06-09), valid for Emalytics 1.11.2 or later [VERIFIED 44]:
+  - eth0 (ports LAN 3/LAN 4) 192.168.1.1 / 255.255.255.0; eth1 (LAN 1/LAN 2) disabled. With no gateway the field stays empty (the 2050 BI used `0.0.0.0`).
+  - Niagara platform user `phoenix` (factory password in the manual, section 3.1; it differs from the 2050 BI's). First login asks for a controller-encryption passphrase, then a new user.
+  - Web-based management `https://<IP>:8443`, or `https://169.254.252.10:8443` over USB 1 (the 2050 BI used `http://172.16.0.10:8080` plus Telnet).
+  - BACnet MS/TP only on COM1/COM2; RS-485 ports added with IB IL RS UNI-PAC terminals carry any serial protocol except MS/TP. Inline I/O still through the SysMikScaIo driver.
+- No PICS or BTL listing on the 2250 BI product page's downloads (checked 2026-12-14). Current Niagara support there: N4-Emalytics-HW-Support 4.15.5.22.P6 and 4.14.6.22.P7, Emalytics 1.12.6 and 1.11.7.
+- **BACnet identity, from Phoenix's add-on package (N4-Emalytics-HW-Support-4.15.5.22.P6, Inno Setup; jars read, nothing installed)** [LIKELY 45]: no Phoenix, SysMik or Emalytics module replaces or edits the BACnet Local Device (no reference to Vendor_Name, Vendor_Identifier or Model_Name setters on it; unlike Honeywell's Optimizer Advanced, which sets 17 / Honeywell). An ILC 2250 BI, ILC 2050 BI or CATAN C1 should therefore answer like any Niagara station: Vendor_Identifier 36, Vendor_Name `Tridium`, Model_Name `Niagara4 Station`, unless the integrator edited the Local Device. This matches the 2050 BI PICS (Vendor Name `Tridium`) [43]. Not yet read from a live controller.
+- Niagara platform model names in the package's dist files (what Workbench's platform view shows, not BACnet): `SCA3` = ILC 2050 BI (SysMik OS, armv7l), `I2250` = ILC 2250 BI, `C1` = CATAN C1 [VERIFIED 45]. The Fox brandId comes from each unit's licence and is not in the package.
+- The `emalyticsHVAC` module adds a BACnet **Loop** export descriptor (`BBacnetLoopDescriptor`) next to its HVAC sequence and loop blocks, so an Emalytics station can export its control loops as Loop objects, which `read_control_details` reads [VERIFIED 45; whether a given site exports them is up to the integrator].
 
 ### EMpro
 - BACnet/IP (incl. foreign device) and MS/TP 9600-115200 [VERIFIED 30]; separate Network Port objects NP:1 IP and NP:2 MS/TP [VERIFIED 28]. Not documented: MAC setting method, max master.
@@ -219,7 +227,7 @@ Source for the table: [VERIFIED 28]. AI names for 1-50 and 61-110 and their unit
 - EMpro has no BACnet at all -> possibly firmware before 2.0.0: the help does not say which firmware added BACnet, and 2.0.0 is the only BTL-tested one -> check the firmware and the help's Compatibility Matrix before updating [UNVERIFIED cause; 30, 35].
 - Driver gets APDU/segmentation errors on an ILC BI or EMpro -> values not published -> read them from the Device object and fall back to single ReadProperty [UNVERIFIED].
 - Field experience: no practitioner discussion was found for Emalytics or PLCnext. Expect the generic Niagara station-health issues (point timeouts / {stale}, tool and version mismatches, schedule export faults) plus Inline I/O module status [UNVERIFIED; searched again 2026-12-06: PLCnext forum, Forest Rock KB, general search].
-- Not covered by the bolt-on: ILC 2250 BI / BI-L specifics (no BTL listing, no published defaults); the 2050 BI's lifecycle status (no notice found; treat as legacy but still shipping); Phoenix "Device and Update Management"; PLCnext 2025.x changes (WBM2 with OAuth2 single sign-on, one remoting session per TCP connection) were not checked for REST impact [UNVERIFIED].
+- Not covered by the bolt-on: ILC 2250 BI / BI-L (no BTL listing; defaults now documented above); the 2050 BI's lifecycle status (no notice found; treat as legacy but still shipping); Phoenix "Device and Update Management"; PLCnext 2025.x changes (WBM2 with OAuth2 single sign-on, one remoting session per TCP connection) were not checked for REST impact [UNVERIFIED].
 
 ## Sources
 
@@ -266,3 +274,5 @@ Source for the table: [VERIFIED 28]. AI names for 1-50 and 61-110 and their unit
 41. PLCnext Community forum, working staff trace with versioned auth, /sessions and variables (discussion comment 9593; also thread 10440, source 40): https://forum.plcnext-community.net/discussion/comment/9593
 42. PLCnext Community forum, thread 11454 (v1.1 variables answering apiVersion 1.2.0.0; authentication disabled on the PLC; one 400 missingPaths): thread URL not recorded
 43. Phoenix Contact, ILC 2050 BI(-L) BACnet PICS 109215_en_00 (2019-08-19): https://bacnetinternational.net/catalog/manu/phoenix%20contact%20gmbh%20und%20co.%20kg/PICS.109215_en_00.pdf
+44. Phoenix Contact, UM EN ILC 2250 BI, revision 02 (2026-06-09), 111927_en_02: https://www.phoenixcontact.com/en-us/products/controller-ilc-2250-bi-1541303 (Downloads > Manual)
+45. Phoenix Contact, N4-Emalytics-HW-Support-4.15.5.22.P6.exe (Niagara add-on package, Downloads > Software on the ILC 2250 BI product page; licence terms accepted by Neil). Module and dist metadata and class references read; not redistributed.

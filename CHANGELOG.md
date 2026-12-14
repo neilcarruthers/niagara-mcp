@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Honeywell: the Spyder Tool's code gives classic BACnet Spyder Vendor_Identifier 17 and Model_Name `Spyder`, `SpyderRelays` or `Stryker`; `SpyderRelays` now matches the Spyder line.
+- Phoenix Contact: ILC 2250 BI defaults from the 2026 user manual (IP, ports, web management, MS/TP); Phoenix's Niagara add-on package leaves the BACnet Local Device unchanged (expect 36 / `Niagara4 Station`); Emalytics HVAC can export Loop objects.
 - New `infer_sequence` tool: drafts the sequence of operations of air handlers and rooftop units, VAV boxes, fan coils, heat pumps, and hot water and chilled water plants from trend history and the controllers' own settings, for sites whose program files are not available. Each statement is Confirmed (Loop objects, alarm limits, command priorities), Observed (with a confidence and its evidence: schedules, interlocks and proof delays, outdoor air resets, lockouts and enable points with hysteresis, economizer limits, minimum positions, heating and cooling start points, heat pump changeover, staging, lead/lag rotation, pump lead/standby) or Unknown (no point, no history, or the condition was not seen). Saved as Markdown under reports; `build_test_plan=true` saves a commissioning plan that checks each observed statement, and setpoint-bump active steps can be added when `seqinfer.active_checks` is on.
 - New `read_control_details` tool (read-only): reads every BACnet Loop object and each point's intrinsic alarm limits into a new `control_meta` table.
 - Simulator: `--extras` serves a Loop object and alarm limits on the filter pressure.

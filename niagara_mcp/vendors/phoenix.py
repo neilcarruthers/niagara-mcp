@@ -138,8 +138,12 @@ class Phoenix(VendorProfile):
                           "(BTL-31019, 4.10.4.34), MS/TP master on COM1/COM2 only at 9600, 19200, 38400, 57600, 76800 "
                           "or 115200. Inline I/O through the SysMikScaIo driver. Factory IP 192.168.1.1 on the first "
                           "Ethernet interface. USB service link: http://172.16.0.10:8080, with Telnet 23 on the same "
-                          "link. ILC 2250 BI / BI-L: no BTL listing found and no published defaults; do not assume "
-                          "the 2050 BI values. Not verified: the vendor ID and model name the Device object reports.",
+                          "link. ILC 2250 BI / BI-L (manual 111927 rev 02): factory IP 192.168.1.1/24 on eth0 = LAN 3/LAN 4 "
+                          "(eth1 = LAN 1/LAN 2 off), platform user phoenix, web management https://<IP>:8443 "
+                          "(USB: https://169.254.252.10:8443), MS/TP on COM1/COM2 only; no BTL listing. Phoenix's "
+                          "Niagara add-ons do not change the BACnet Local Device, so expect Tridium's 36 and "
+                          "'Niagara4 Station' unless the integrator edited them (read from the 4.15.5.22.P6 package, "
+                          "not a live device). Niagara platform model names: SCA3 (2050 BI), I2250 (2250 BI), C1 (CATAN).",
                     status="VERIFIED"),
         ProductLine("catan", "CATAN C1 modular building controller", r"\bCATAN\b", status="VERIFIED",
                     notes="VERIFIED covers the product and its Niagara licence SKUs (NC4-CATAN-xxx) only. No BTL "
