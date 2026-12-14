@@ -690,6 +690,13 @@ check("compat_entelibus_cve_2019_9569" in _dr("eBMGR-TCH", "571848") or any("ent
       "enteliBUS build 571848 flagged for CVE-2019-9569", str(_dr("eBMGR-TCH", "571848")))
 check(not any("entelibus_cve" in k for k in _dr("eBMGR-TCH", "804872")), "enteliBUS build 804872 not flagged")
 check(not any("entelibus_cve" in k for k in _dr("eBMGR-2", "8.0.0.EBUS.1.387")), "V4 eBMGR-2 not flagged")
+_ds = lambda m, sw: [f.check for f in _ch(_delta.PROFILE.compat, {"model": m, "software": sw})]  # noqa: E731
+check(any("v4_secb0015" in k for k in _ds("Red5-PLUS-1146", "4.19.0.266 (4180-001)")), "Red5 4.19 flagged for SecB0015")
+check(not any("v4_secb0015" in k for k in _ds("Red5-PLUS-1146", "4.21.0.322 (4210-001)")), "Red5 4.21.0.322 not flagged")
+check(any("secb0016_419" in k for k in _ds("Red5-PLUS-606", "4.19.0.266 (4180-001)")), "Red5-PLUS 4.19.0.266 flagged for SecB0016")
+check(not any("secb0016" in k for k in _ds("Red5-EDGE-634", "4.19.0.266")), "Red5-EDGE not in SecB0016")
+check(any("o3_secb0015" in k for k in _ds("O3-EDGE-02", "4.19.0.100")) and not any("v4_secb0015" in k for k in _ds("O3-EDGE-02", "4.19.0.100")),
+      "O3 uses the O3 SecB0015 path")
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

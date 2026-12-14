@@ -43,7 +43,12 @@ EZ_RE = r"\beZ(V|FC)?P?[-_]\d{3}"
 EZ_PROG_RE = r"\beZ(V|FC)?P[-_]\d{3}"  # the programmable ("P") models: the only ones with PG objects
 O3_SRC = ("Delta O3 KB Software/Firmware Compatibility; version taken from Application_Software_Version, which is "
           "inferred from the O3 Edge BACnet guide, not confirmed on a device")
-V4_SRC = "Delta KBA3334; version taken from Application_Software_Version, inferred, not confirmed on a device"
+V4_SRC = ("Delta KBA3334; version from Application_Software_Version, which V4 controllers fill with the release "
+          "(internet-scan banners: Red5-PLUS '4.19.0.266 (4180-001)', Firmware_Revision '7.14.0.Red5.1.454')")
+# V4 IP-based controllers named in SecB0015 (Red5-PLUS/-EDGE/-ROOM/-V, O3-EDGE, O3-SENSE, eBMGR-2, eBCON-P)
+V4_IP_NON_O3_RE = r"\b(DC)?Red5\b|\beB(CON|MGR)[-_](2|P)\b"
+SECB15 = "Delta SecB0015 rev 3 (2026-10-22): CVE-2026-109618 / CVE-2026-109619"
+SECB16 = "Delta SecB0016 rev 2 (2026-10-28): CVE-2026-111497 (Brotli)"
 EZ_UNCONF = (". Unconfirmed: which Device property holds the eZ version (Firmware_Revision is read here) and whether "
              "it reads as 2.x or as the listing string 3.40-eZ2.1")
 V4_RE = r"\beB(CON|MGR)[-_]2\b|\bO3[-_]DIN[-_](CPU|SRC)\b|\b(DC)?Red5\b"
@@ -193,6 +198,34 @@ class Delta(VendorProfile):
     # Internet-scan banners (Dec 2026) show enteliBUS doing this: eBMGR V3.40 / eBMGR-2 4.18.0.114 in software, a build
     # (six digits, or 7.14.0.EBUS.1.259) in firmware.
     compat = (
+        # SecB0015: PHP flaws in the embedded HTTPS server affect all V4 controller firmware. 4.21.0.322 is the fix for
+        # V4 IP controllers other than O3 (never 4.21.0.320: delayed-output bug); 4.18.3 LTS and O3's 4.19.1.3 pending.
+        CompatRule("v4_secb0015", "V4 controller firmware before 4.21.0.322 has the embedded-web-server remote code "
+                   "execution flaws CVE-2026-109618 / CVE-2026-109619 (Delta SecB0015)", model_re=V4_IP_NON_O3_RE,
+                   field="software", min_version="4.0", max_version="4.21.0.322", level="warn", status="VERIFIED",
+                   fix="Upgrade to 4.21.0.322 where supported (not 4.21.0.320). On 4.18 or earlier, 4.18.3 LTS is "
+                       "pending; until then disable HTTPS on network port NP8, block inbound TCP 443 and keep the "
+                       "controller on a trusted network.", source=SECB15),
+        CompatRule("o3_secb0015", "O3 firmware before 4.19.1.3 has the embedded-web-server remote code execution flaws "
+                   "CVE-2026-109618 / CVE-2026-109619 (Delta SecB0015)", model_re=O3_FW_RE, field="software",
+                   min_version="4.0", max_version="4.19.1.3", level="warn", status="VERIFIED",
+                   fix="Upgrade to O3 firmware 4.19.1.3 when available for the model; until then disable HTTPS on "
+                       "network port NP8, block inbound TCP 443 and keep the device on a trusted network.",
+                   source=SECB15),
+        # SecB0016: Brotli decoder in Red5-PLUS and O3-EDGE firmware 4.18, 4.19 before 4.19.1.3, 4.21 before 4.21.322;
+        # reachable only through Node-RED flows (Node-RED is off by default), so info level.
+        CompatRule("secb0016_418", "Red5-PLUS / O3-EDGE firmware 4.18 includes the Brotli flaw CVE-2026-111497 (Delta "
+                   "SecB0016; exposed only through Node-RED, off by default)", model_re=r"\bRed5[-_]PLUS|\bO3[-_]EDGE",
+                   field="software", min_version="4.18", max_version="4.19", level="info", status="VERIFIED",
+                   fix="Leave Node-RED disabled; the 4.18 update is pending.", source=SECB16),
+        CompatRule("secb0016_419", "Red5-PLUS / O3-EDGE firmware 4.19 before 4.19.1.3 includes the Brotli flaw "
+                   "CVE-2026-111497 (Delta SecB0016; exposed only through Node-RED)", model_re=r"\bRed5[-_]PLUS|\bO3[-_]EDGE",
+                   field="software", min_version="4.19", max_version="4.19.1.3", level="info", status="VERIFIED",
+                   fix="Upgrade to 4.19.1.3, or leave Node-RED disabled.", source=SECB16),
+        CompatRule("secb0016_421", "Red5-PLUS / O3-EDGE firmware 4.21 before 4.21.322 includes the Brotli flaw "
+                   "CVE-2026-111497 (Delta SecB0016; exposed only through Node-RED)", model_re=r"\bRed5[-_]PLUS|\bO3[-_]EDGE",
+                   field="software", min_version="4.21", max_version="4.21.0.322", level="info", status="VERIFIED",
+                   fix="Upgrade to 4.21.0.322 (not 4.21.0.320), or leave Node-RED disabled.", source=SECB16),
         # SecB0001 / ICSA-19-239-01 / CVE-2019-9569: enteliBUS 3.40 R5 build 571848 and earlier, fixed in 3.40 R6 build
         # 612850. V3 enteliBUS reports the build number alone in Firmware_Revision (McAfee's 2019 scan: eBMGR-TCH
         # "571848"; Home Assistant BACnet integration telemetry 2026: eBCON "802872", eBMGR-TCH "804872"). The -2 (V4)
