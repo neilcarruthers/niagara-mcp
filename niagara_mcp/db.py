@@ -28,6 +28,14 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
 -- priority array / relinquish default / out-of-service of commandable points (override_sweep)
+CREATE TABLE IF NOT EXISTS control_meta (
+    kind TEXT NOT NULL,          -- 'loop' (a BACnet Loop object) or 'limits' (a point's intrinsic alarm settings)
+    ref TEXT NOT NULL,           -- loop instance, or the point id
+    data TEXT NOT NULL DEFAULT '{}',
+    ts REAL,
+    PRIMARY KEY (kind, ref)
+);
+
 CREATE TABLE IF NOT EXISTS command_state (
     point_id INTEGER PRIMARY KEY,
     priority_array TEXT, relinquish_default TEXT, out_of_service INTEGER, ts REAL

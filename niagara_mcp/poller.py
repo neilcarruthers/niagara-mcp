@@ -779,6 +779,36 @@ class Poller:
                      None if st["out_of_service"] is None else int(st["out_of_service"]), ts))
         return {"points": len(rows), "read": len(states), "ts": ts}
 
+    async def _control_meta(self, payload: dict) -> dict:
+        """Read the station's Loop objects and the intrinsic alarm settings of its points (read-only), for
+        sequence inference. payload: {"point_ids": [...]} limits the alarm-settings read to those points."""
+        ids = payload.get("point_ids")
+        sql = "SELECT id, object_type, instance FROM points WHERE present=1"
+        args: tuple = ()
+        if ids:
+            ids = [int(i) for i in ids][:2000]
+            sql += f" AND id IN ({','.join('?' * len(ids))})"
+            args = tuple(ids)
+        rows = self.conn.execute(sql, args).fetchall()
+        async with self.io_lock:
+            loops = await self.client.read_loops()
+        limits: dict = {}
+        objs = [(r["object_type"], r["instance"]) for r in rows]
+        for start in range(0, len(objs), 60):  # in slices, so polling is not held off for long
+            async with self.io_lock:
+                limits.update(await self.client.read_limits(objs[start:start + 60]))
+        ts = db.now()
+        by_obj = {(r["object_type"], r["instance"]): r["id"] for r in rows}
+        self.conn.execute("DELETE FROM control_meta WHERE kind='loop'")
+        for lp in loops:
+            self.conn.execute("INSERT OR REPLACE INTO control_meta(kind, ref, data, ts) VALUES ('loop',?,?,?)",
+                              (str(lp["instance"]), db.jd(lp), ts))
+        for key, item in limits.items():
+            self.conn.execute("INSERT OR REPLACE INTO control_meta(kind, ref, data, ts) VALUES ('limits',?,?,?)",
+                              (str(by_obj[key]), db.jd(item), ts))
+        self.conn.commit()
+        return {"loops": len(loops), "points_with_limits": len(limits), "points_checked": len(objs), "ts": ts}
+
     async def _network_scan(self, opts: dict) -> dict:
         """Who-Is across the network; remember every device that answers and which went quiet."""
         timeout = max(2.0, min(float(opts.get("timeout_s") or 5), 30.0))
@@ -826,6 +856,8 @@ class Poller:
             return await self._pa_sweep()  # takes the BACnet lock per batch
         if kind == "network_scan":
             return await self._network_scan(db.jl(cmd["payload"]) or {})
+        if kind == "control_meta":
+            return await self._control_meta(db.jl(cmd["payload"]) or {})
         if kind == "device_clock":
             async with self.io_lock:
                 clock = await self.client.read_clock_detail()

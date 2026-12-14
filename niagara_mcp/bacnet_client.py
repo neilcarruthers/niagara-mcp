@@ -1052,6 +1052,93 @@ class BacnetClient:
             raise _classify(Exception(str(result)), what)
 
     # ------------------------------------------------------- station history
+    # ------------------------------------------------------------ control details (sequence evidence)
+    LOOP_PROPS = ["object-name", "description", "present-value", "output-units", "manipulated-variable-reference",
+                  "controlled-variable-reference", "controlled-variable-value", "controlled-variable-units",
+                  "setpoint-reference", "setpoint", "action", "proportional-constant", "integral-constant",
+                  "derivative-constant", "bias", "maximum-output", "minimum-output", "out-of-service"]
+    LIMIT_PROPS = ["high-limit", "low-limit", "deadband", "limit-enable", "event-enable", "time-delay",
+                   "notification-class", "alarm-value"]
+
+    @staticmethod
+    def _plain(value: Any) -> Any:
+        """A property value as JSON-friendly data (numbers, text, lists), or None for an error."""
+        from bacpypes3.primitivedata import Enumerated
+
+        if value is None or isinstance(value, BacnetError):
+            return None
+        if isinstance(value, Enumerated):
+            return clean_text(value)
+        if isinstance(value, bool | str):
+            return value
+        if isinstance(value, int | float):
+            return float(f"{value:.6g}") if isinstance(value, float) else value
+        try:
+            return float(f"{float(value):.6g}")
+        except (TypeError, ValueError):
+            pass
+        if isinstance(value, list | tuple):
+            return [BacnetClient._plain(v) for v in value]
+        return clean_text(value)
+
+    @staticmethod
+    def _ref(value: Any) -> dict | None:
+        """An ObjectPropertyReference (or a SetpointReference wrapping one) as {type, instance, property, device}."""
+        if value is None or isinstance(value, BacnetError):
+            return None
+        inner = getattr(value, "setpointReference", None)
+        if inner is not None or (hasattr(value, "setpointReference") and inner is None):
+            value = inner
+            if value is None:
+                return None
+        try:
+            oid = value.objectIdentifier
+            out = {"type": str(oid[0]), "instance": int(oid[1]),
+                   "property": str(getattr(value, "propertyIdentifier", "present-value"))}
+            dev = getattr(value, "deviceIdentifier", None)
+            if dev is not None:
+                out["device"] = int(dev[1])
+            return out
+        except Exception:
+            return None
+
+    async def read_loops(self) -> list[dict]:
+        """Every BACnet Loop object the station exports: what it controls, its setpoint and output, its action
+        and gains. Each one is a PID loop stated by the controller itself, the strongest evidence of a sequence."""
+        loops = [i for t, i in await self.object_list_all() if t == "loop"]
+        if not loops:
+            return []
+        data = await self._rpm_batched([("loop", i, list(self.LOOP_PROPS)) for i in loops], "read loop details",
+                                       size=max(1, int(self.cfg["poller"]["rpm_batch"]) // 6))
+        out = []
+        for i in loops:
+            p = data.get(("loop", i), {})
+            item = {"instance": i}
+            for prop in self.LOOP_PROPS:
+                v = p.get(prop)
+                if prop.endswith("-reference"):
+                    item[prop.replace("-", "_")] = self._ref(v)
+                else:
+                    item[prop.replace("-", "_")] = self._plain(v)
+            out.append(item)
+        return out
+
+    async def read_limits(self, objects: Iterable[tuple[str, int]]) -> dict[tuple[str, int], dict]:
+        """Intrinsic alarm settings (high/low limit, deadband, which limits are enabled, delay, alarm value) for
+        each object. Objects without intrinsic reporting just return nothing."""
+        objs = [(t, int(i)) for t, i in objects]
+        if not objs:
+            return {}
+        data = await self._rpm_batched([(t, i, list(self.LIMIT_PROPS)) for t, i in objs], "read alarm limits",
+                                       size=max(1, int(self.cfg["poller"]["rpm_batch"]) // 4))
+        out: dict = {}
+        for key in objs:
+            p = data.get(key, {})
+            item = {prop.replace("-", "_"): self._plain(p.get(prop)) for prop in self.LIMIT_PROPS}
+            if any(v is not None for v in item.values()):
+                out[key] = item
+        return out
+
     async def trend_logs(self) -> list[int]:
         """Instances of the Trend Log objects (exported station histories)."""
         return [i for t, i in await self.object_list_all() if t == "trend-log"]

@@ -115,6 +115,13 @@ vendors:
 #   port: 1911          # 4911 = Fox over TLS
 #   verify_tls: false   # stations use self-signed certificates; only the hello is read
 
+# Sequence inference (infer_sequence): a draft sequence of operations from trends and controller settings.
+# active_checks: true lets the test plan it builds include setpoint-bump steps; each still needs
+# cx_propose_test and your agreement, runs at the write priority and is released afterwards.
+# seqinfer:
+#   days: 14             # default window; longer windows that span more weather show more
+#   active_checks: false
+
 # BACnet Schedule objects in the export table are read at each discovery.
 schedules:
   enabled: true

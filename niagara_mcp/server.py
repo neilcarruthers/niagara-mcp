@@ -2170,6 +2170,117 @@ def cx_report(plan_id: int, save: bool = True) -> dict:
     return {"plan_id": int(plan_id), "saved_to": str(path) if path else None, "markdown": md}
 
 
+# ===================================================== sequence inference
+@_tool(READ)
+async def read_control_details(equip: str = "") -> dict:
+    """Read, over BACnet, what the controllers state about their own control logic: every Loop object (the PID
+    loop's controlled point, setpoint, output point, direct/reverse action, gains, output limits) and the alarm
+    limits configured on each point (high/low limit, deadband, delay). Read-only; nothing is written.
+
+    infer_sequence uses these as confirmed facts. equip limits the alarm-limit read to one equipment's points
+    (Loop objects are always all read). Needs the poller. Niagara exports Loop objects only where the station
+    has a BACnet loop export; many sites have none, and that is normal.
+    """
+    payload: dict = {}
+    if equip:
+        with closing(_conn()) as conn:
+            ids = [r["id"] for r in conn.execute("SELECT id FROM points WHERE present=1 AND lower(equip_id)=lower(?)",
+                                                 (equip,))]
+        if not ids:
+            raise ToolError(f"No points on equipment {equip!r}. list_equipment shows the names.")
+        payload["point_ids"] = ids
+    result = await _command("control_meta", payload=payload, timeout=_SLOW_TIMEOUT, pending_msg=_SLOW_PENDING)
+    result["ts"] = _iso(result.get("ts"))
+    result["next"] = "Run infer_sequence to draft the sequence of operations with these as confirmed facts."
+    return result
+
+
+@_tool(LOCAL_WRITE)
+def infer_sequence(equip: str = "", since: str = "", end: str = "now", save: bool = True,
+                   build_test_plan: bool = False, include_active: bool = False) -> dict:
+    """Reverse-engineer the sequence of operations of the equipment from its trend history and its controllers'
+    own settings, for sites where the program files are not available. Covers air handlers and rooftop units,
+    VAV boxes, fan coils, heat pumps, and the hot water (boiler) and chilled water plants.
+
+    Each statement is Confirmed (stated by the controller: Loop objects and alarm limits from
+    read_control_details, command priorities), Observed (inferred from history, with a confidence and its
+    evidence: schedules, interlocks and proofs with their delay, setpoint resets as straight-line schedules,
+    outdoor air lockouts and enable points with hysteresis, economizer limits, minimum positions, staging and
+    lead/lag rotation) or Unknown (no point for it, or the condition never happened in the window, e.g.
+    heating in summer). A longer window that spans more weather shows more. These are patterns in data,
+    not the program: present them as a draft to verify.
+
+    equip: one equipment id, or 'plant' for the water plants; empty for all. since: default 14 days.
+    save=true writes the draft to reports/<station>/soo_<equip>_<date>.md. build_test_plan=true (one equip)
+    saves a commissioning plan whose passive steps check the observed statements (run it with cx_run_passive).
+    include_active=true also adds setpoint-bump steps for VAV boxes, fan coils and heat pumps, only when
+    seqinfer.active_checks is true in config.yaml; each still needs cx_propose_test and the user's agreement.
+    """
+    from . import cx, seqinfer
+
+    settings = dict(CFG["seqinfer"])
+    start_ts = _parse_time(since, db.now() - float(settings.get("days", 14)) * 86400) if since else \
+        db.now() - float(settings.get("days", 14)) * 86400
+    end_ts = _parse_time(end, db.now())
+    if end_ts <= start_ts:
+        raise ToolError("end must be after since.")
+    if end_ts - start_ts > 120 * 86400:
+        raise ToolError("Use a window of 120 days or less.")
+    if (build_test_plan or include_active) and not equip:
+        raise ToolError("build_test_plan needs one equip (an equipment id or 'plant').")
+    if include_active and not settings.get("active_checks"):
+        raise ToolError("Active checks are off. Set seqinfer.active_checks: true in config.yaml to let the test plan "
+                        "include setpoint-bump steps (each still needs the user's confirmation).")
+    with closing(_cx_conn()) as conn:
+        result = seqinfer.infer(conn, settings, start_ts, end_ts, equip=equip or None, tz=_tz())
+        if not result["equipment"]:
+            raise ToolError("No equipment to analyse" + (f" named {equip!r}" if equip else "") + ". Sequence inference "
+                            "needs points grouped into equipment (list_equipment); plants are found from boiler, "
+                            "chiller, pump and water-temperature points.")
+        md = seqinfer.to_markdown(result, CFG["site"]["name"], _tz())
+        plans = []
+        if build_test_plan:
+            for eq in result["equipment"]:
+                plan = seqinfer.to_test_plan(result, eq["equip"])
+                if include_active:
+                    extra = seqinfer.active_suggestions(result, conn, eq["equip"])
+                    if extra:
+                        plan = plan or {"title": f"{eq['equip']}: verify the inferred sequence", "equip": eq["equip"],
+                                        "source": "Inferred by niagara-mcp infer_sequence", "steps": []}
+                        plan["steps"] = (plan["steps"] + [{**a, "mode": "active"} for a in extra])[:50]
+                if not plan:
+                    continue
+                try:
+                    pid = cx.save_plan(conn, STATIONS[CFG.station], plan)
+                except ValueError as exc:
+                    plans.append({"equip": eq["equip"], "error": f"Plan not saved: {exc}"})
+                    continue
+                steps = cx.get_plan(conn, pid).get("steps") or []
+                plans.append({"equip": eq["equip"], "plan_id": pid, "passive_steps": sum(1 for x in steps
+                              if x.get("mode") != "active"), "active_steps": [x["id"] for x in steps
+                                                                                if x.get("mode") == "active"]})
+    path = None
+    if save:
+        folder = CFG.reports_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        tag = re.sub(r"[^A-Za-z0-9_-]+", "_", equip or "site").strip("_") or "site"
+        path = folder / f"soo_{tag}_{datetime.now(_tz()):%Y-%m-%d_%H%M}.md"
+        path.write_text(md, encoding="utf-8")
+    out = {"window": {"from": _iso(start_ts), "to": _iso(end_ts), "days": result["days"]},
+           "equipment": seqinfer.summarize(result), "saved_to": str(path) if path else None,
+           "confirmed_sources": "Loop objects and alarm limits come from read_control_details; run it first if "
+                                "none are listed."}
+    if len(md) <= 60_000:
+        out["markdown"] = md
+    else:
+        out["note"] = "The draft is long; it is in saved_to. Ask for one equip to see it here."
+    if plans:
+        out["test_plans"] = plans
+        out["next"] = "Run cx_run_passive on each plan to check the statements against history; active steps need " \
+                      "cx_propose_test and the user's agreement."
+    return out
+
+
 # ================================================================= energy
 @_tool(READ)
 def energy_summary(since: str = "-7d", end: str = "now", meter: str = "", commodity: str = "") -> dict:
