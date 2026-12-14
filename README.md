@@ -2,6 +2,8 @@
 
 <!-- mcp-name: io.github.neilcarruthers/niagara-mcp -->
 
+[![neilcarruthers/niagara-mcp MCP server](https://glama.ai/mcp/servers/neilcarruthers/niagara-mcp/badges/score.svg)](https://glama.ai/mcp/servers/neilcarruthers/niagara-mcp)
+
 A local [Model Context Protocol](https://modelcontextprotocol.io) server that lets Claude Desktop (or any other MCP client, see [Other AI clients](#other-ai-clients)) work with Niagara 4 JACEs and other BACnet/IP controllers. Claude can:
 
 - read points, check station health and pull history
