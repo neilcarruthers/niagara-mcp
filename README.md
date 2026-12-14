@@ -3,6 +3,7 @@
 <!-- mcp-name: io.github.neilcarruthers/niagara-mcp -->
 
 [![neilcarruthers/niagara-mcp MCP server](https://glama.ai/mcp/servers/neilcarruthers/niagara-mcp/badges/score.svg)](https://glama.ai/mcp/servers/neilcarruthers/niagara-mcp)
+[![Niagara MCP server](https://mcprush.com/badge/niagara-mcp/card.svg)](https://mcprush.com/to/niagara-mcp?ref=badge)
 
 A local [Model Context Protocol](https://modelcontextprotocol.io) server that lets Claude Desktop (or any other MCP client, see [Other AI clients](#other-ai-clients)) work with Niagara 4 JACEs and other BACnet/IP controllers. Claude can:
 
