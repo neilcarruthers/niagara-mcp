@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Delta: Model_Name and Firmware_Revision from live current controllers (Home Assistant BACnet integration telemetry): V4 controllers report Firmware_Revision `8.0.0.<family>.1.<build>`, V3 a bare build number; the Wi-Fi thermostat `eZNT-Wi-T304CHM` now matches the eZNT line; new warning for enteliBUS 3.40 builds below 612850 (CVE-2019-9569, Delta SecB0001).
 - Honeywell: the Spyder Tool's code gives classic BACnet Spyder Vendor_Identifier 17 and Model_Name `Spyder`, `SpyderRelays` or `Stryker`; `SpyderRelays` now matches the Spyder line.
 - Honeywell CIPer Model 30: a Niagara 4.11 station with Tridium's stock BACnet module and no brand-setting step, so expect 36 / `Niagara4 Station` (read from Honeywell's tool package).
 - JCI FX-PC: CCT device packages and firmware use `FX-PCA2611-0`-style model names.

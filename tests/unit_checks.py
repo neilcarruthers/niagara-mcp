@@ -641,7 +641,7 @@ for _vid, _m, _vend, _line in [(8, "DSC_1616E", "delta", "dsc"), (8, "DSC_R2424E
                                (7, "PXC4.E16", "siemens", "pxc_new"), (7, "PXC100-E.D / HW=V3.00", "siemens", "desigo_px"),
                                (7, "Siemens BACnet Field Panel", "siemens", "apogee_pxc"), (2, "TES Workstation", "trane", "sc"),
                                (364, "ECY-S1000 Rev 1.0A", "distech", "eclypse"), (24, "LGR25", "alc", "me_lgr"),
-                               (28, "BAC-5051E", "kmc", "router"), (17, "PEC BACnet", "honeywell", "pec"), (17, "SpyderRelays", "honeywell", "spyder"), (17, "Spyder", "honeywell", "spyder"), (17, "Stryker", "honeywell", "stryker"), (17, "Niagara4 Station", "honeywell", "supervisor"), (17, "WEB-EAGLEN026ND", "honeywell", "ciper"), (17, "CIPer Model 30", "honeywell", "ciper"), (17, "BACnet Direct", "honeywell", "ebi"), (826, "iSMA-B-8I-IP", "isma", "io"), (10, "AS-P", "schneider", "as"),
+                               (28, "BAC-5051E", "kmc", "router"), (17, "PEC BACnet", "honeywell", "pec"), (17, "SpyderRelays", "honeywell", "spyder"), (8, "eZNT-Wi-T304CHM", "delta", "eznt"), (8, "Red5-EDGE-634", "delta", "red5"), (8, "O3-DIN-SRC", "delta", "o3din"), (8, "eBMGR-2", "delta", "entelibus"), (17, "Spyder", "honeywell", "spyder"), (17, "Stryker", "honeywell", "stryker"), (17, "Niagara4 Station", "honeywell", "supervisor"), (17, "WEB-EAGLEN026ND", "honeywell", "ciper"), (17, "CIPer Model 30", "honeywell", "ciper"), (17, "BACnet Direct", "honeywell", "ebi"), (826, "iSMA-B-8I-IP", "isma", "io"), (10, "AS-P", "schneider", "as"),
                                (5, "MS-NAE5510-3", "jci", "metasys_engine"),
                                # Carrier-branded (Vendor_Name "Carrier Corporation", ALC BOOT/MAIN firmware)
                                (16, "XT-RB", "alc", "carrier_ivu"), (16, "TV-ISO-E2", "alc", "carrier_ivu"),
@@ -682,6 +682,14 @@ for _fw, _sw, _want in [("4.14.0.162", "Tridium 4.14.0.162", (4, 14)), ("4.3.58.
                         ("3.8.111", "Tridium 3.8.111", (3, 8))]:
     _r = _nv({"firmware": _fw, "software": _sw})
     check(_r and (_r["major"], _r["minor"]) == _want, f"Niagara version from {_fw!r} / {_sw!r} -> {_want}", str(_r))
+
+# Delta enteliBUS CVE-2019-9569 rule: V3 build numbers in Firmware_Revision; V4 "-2" models excluded
+from niagara_mcp.vendors import delta as _delta  # noqa: E402
+_dr = lambda m, fw: [f.check for f in _ch(_delta.PROFILE.compat, {"model": m, "firmware": fw})]  # noqa: E731
+check("compat_entelibus_cve_2019_9569" in _dr("eBMGR-TCH", "571848") or any("entelibus_cve" in k for k in _dr("eBMGR-TCH", "571848")),
+      "enteliBUS build 571848 flagged for CVE-2019-9569", str(_dr("eBMGR-TCH", "571848")))
+check(not any("entelibus_cve" in k for k in _dr("eBMGR-TCH", "804872")), "enteliBUS build 804872 not flagged")
+check(not any("entelibus_cve" in k for k in _dr("eBMGR-2", "8.0.0.EBUS.1.387")), "V4 eBMGR-2 not flagged")
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED: ' + '; '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

@@ -119,7 +119,8 @@ class Delta(VendorProfile):
                     notes="BTL-30357: B-ASC and B-GW, firmware eZONE V3.40-eZ3.1, rev 12. Model form eZNTW-En, n = 868 "
                           "or 902, optional C / HM / CHM suffix. No application guide read: object names, addressing "
                           "and the eZ 800-899 rule are not confirmed for it.", status="VERIFIED"),
-        ProductLine("eznt", "enteliZONE eZNT (eZNT-T100 / -T304 / -T331)", r"\beZNT[-_]T", role="thermostat",
+        ProductLine("eznt", "enteliZONE eZNT (eZNT-T100 / -T304 / -T331; Wi-Fi eZNT-Wi-T304)", r"\beZNT[-_](?:Wi[-_])?T",
+                    role="thermostat",
                     notes="BTL-30357: B-ASC, firmware eZONE V3.40-eZ3.1, rev 12. Model form eZNT-Tn, n = 100, 304 or "
                           "331, optional C / HM / CHM suffix. No application guide read: object names, addressing and "
                           "the eZ 800-899 rule are not confirmed for it.", status="VERIFIED"),
@@ -192,6 +193,16 @@ class Delta(VendorProfile):
     # Internet-scan banners (Dec 2026) show enteliBUS doing this: eBMGR V3.40 / eBMGR-2 4.18.0.114 in software, a build
     # (six digits, or 7.14.0.EBUS.1.259) in firmware.
     compat = (
+        # SecB0001 / ICSA-19-239-01 / CVE-2019-9569: enteliBUS 3.40 R5 build 571848 and earlier, fixed in 3.40 R6 build
+        # 612850. V3 enteliBUS reports the build number alone in Firmware_Revision (McAfee's 2019 scan: eBMGR-TCH
+        # "571848"; Home Assistant BACnet integration telemetry 2026: eBCON "802872", eBMGR-TCH "804872"). The -2 (V4)
+        # models report "8.0.0.EBUS.1.387" and are excluded by the pattern and by min_version.
+        CompatRule("entelibus_cve_2019_9569", "enteliBUS 3.40 firmware at or before R5 build 571848 has a remotely "
+                   "exploitable buffer overflow (CVE-2019-9569, CVSS 9.8; Delta SecB0001)",
+                   model_re=r"\beB(?:CON|MGR)(?:[-_]TCH)?\b(?![-_]2)", field="firmware", min_version="100000",
+                   max_version="612850", level="warn", status="VERIFIED",
+                   fix="Upgrade to enteliBUS 3.40 R6 build 612850 or later and keep the controller off the internet.",
+                   source="Delta SecB0001 (2019-07-18); CISA ICSA-19-239-01"),
         # O3 firmware vs minimum enteliWEB / Proviso (Delta O3 KB "Software/Firmware Compatibility") [table VERIFIED]
         CompatRule("o3_419", "O3 firmware 4.19 needs enteliWEB 4.30+ and Proviso 2.14+", model_re=O3_FW_RE,
                    field="software", min_version="4.19", max_version="4.20", level="info", status="LIKELY",
