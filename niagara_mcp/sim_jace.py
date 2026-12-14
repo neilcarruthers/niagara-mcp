@@ -388,6 +388,30 @@ def build_objects(points=None):
     return objects
 
 
+def build_control_objects():
+    """--extras: a Loop object (RTU2's discharge air loop on the heating valve) and intrinsic alarm limits on
+    the filter pressure, for read_control_details and infer_sequence."""
+    from bacpypes3.basetypes import ObjectPropertyReference, SetpointReference
+    from bacpypes3.local.object import Object as _Object
+    from bacpypes3.object import LoopObject as _LoopObject
+
+    class LoopObject(_Object, _LoopObject):
+        pass
+
+    def ref(otype, inst):
+        return ObjectPropertyReference(objectIdentifier=(otype, inst), propertyIdentifier="presentValue")
+
+    loop = LoopObject(
+        objectIdentifier=("loop", 1), objectName="RTU2_SAT_Loop", description="Discharge air temperature loop",
+        presentValue=45.0, statusFlags=[0, 0, 0, 0], eventState="normal", outOfService=False,
+        outputUnits="percent", manipulatedVariableReference=ref("analogOutput", 20),
+        controlledVariableReference=ref("analogInput", 40), controlledVariableValue=18.0,
+        controlledVariableUnits="degreesCelsius", setpointReference=SetpointReference(setpointReference=ref("analogValue", 50)),
+        setpoint=13.0, action="reverse", proportionalConstant=4.0, integralConstant=0.2, derivativeConstant=0.0,
+        bias=0.0, maximumOutput=100.0, minimumOutput=0.0, priorityForWriting=16)
+    return [loop]
+
+
 def build_niagara_objects():
     """The --niagara export: points that accept BACnet writes only at their BACnet Writable priorities, multistate
     exports, and slot-path object names. Returns the same (object, start, drift, analog, commandable) rows as
@@ -509,6 +533,16 @@ async def _serve() -> None:
         objects = build_objects(points)
     for obj, *_ in objects:
         app.add_object(obj)
+    if args.extras and not args.generic and not args.niagara:
+        for obj in build_control_objects():
+            app.add_object(obj)
+        fdp = next((o for o, *_ in objects if o.objectName == "RTU2_Filter_DP"), None)
+        if fdp is not None:
+            fdp.highLimit = 250.0
+            fdp.lowLimit = 0.0
+            fdp.deadband = 10.0
+            fdp.limitEnable = [1, 1]
+            fdp.timeDelay = 60
     schedules = build_schedules(app) if args.extras and not args.generic else []
     by_name = {obj.objectName: obj for obj, *_ in objects}
     store: dict = {}

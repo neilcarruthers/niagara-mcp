@@ -386,6 +386,22 @@ async def check_cx(c, cj) -> None:
           and Path(d["saved_to"]).exists(), "cx_report lists results and deficiencies and is saved", md[:300])
 
 
+async def check_seq(c, cj) -> None:
+    print("Sequence inference")
+    ok, d = await call(c, "read_control_details", station="jace")
+    check(ok and d.get("loops") == 1 and d.get("points_with_limits", 0) >= 1,
+          "read_control_details reads the Loop object and the filter's alarm limits", str(d)[:300])
+    ok, d = await call(c, "infer_sequence", station="jace", equip="RTU-2", since="-10m")
+    md = d.get("markdown", "") if ok else ""
+    check(ok and "RTU2_SAT_Loop" in md and "RTU2_HW_Vlv" in md and "reverse acting" in md and "[Confirmed]" in md,
+          "infer_sequence states the Loop object as confirmed", md[:600])
+    check("RTU2_Filter_DP alarms at high limit 250" in md, "the filter alarm limit is stated", md[:600])
+    check(ok and d.get("saved_to") and Path(d["saved_to"]).exists(), "the draft is saved under reports", str(d)[:200])
+    ok, d = await call(c, "infer_sequence", station="jace", equip="RTU-2", since="-10m", include_active=True,
+                       build_test_plan=True)
+    check(not ok and "active_checks" in str(d), "active checks are refused unless switched on", str(d)[:200])
+
+
 async def check_s223(c, cj) -> None:
     print("ASHRAE 223P export")
     ok, d = await call(c, "export_model", format="s223")
@@ -445,7 +461,7 @@ async def check_energy(c, cj) -> None:
 
 
 # Feature suites append async checks here: async def check_x(client, jace_conn) -> None
-EXTRA_CHECKS: list = [check_faults, check_cx, check_s223, check_energy]
+EXTRA_CHECKS: list = [check_faults, check_cx, check_seq, check_s223, check_energy]
 
 
 if __name__ == "__main__":

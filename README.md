@@ -224,6 +224,7 @@ A pip install with nothing set uses the per-user folder. `niagara-mcp-setup init
 | Schedules | `list_schedules`, `get_schedule`, `propose_schedule_change`, `confirm_schedule_change`, `propose_schedule_exception`, `confirm_schedule_exception` |
 | Faults | `run_fault_checks` |
 | Commissioning | `cx_save_plan`, `cx_list_plans`, `cx_get_plan`, `cx_run_passive`, `cx_propose_test`, `cx_confirm_test`, `cx_report` |
+| Sequences | `infer_sequence`, `read_control_details` |
 | Energy | `energy_summary` |
 | Reports | `building_report` |
 | Field checks | `override_sweep`, `network_scan`, `device_inventory`, `fox_hello` (Niagara only, off by default), `check_clock`, `alarm_audit`, `snapshot_settings`, `compare_settings` |
@@ -428,6 +429,24 @@ A step is refused before anything is written if:
 
 `cx_report` writes the commissioning report: pass/fail per step, evidence, deficiencies and what was not tested. It is saved to `reports\<station>\`.
 
+## Working out a sequence of operations
+
+On an existing site the program files are often out of reach: a locked station, a controller with no tool licence, a previous contractor's job. `infer_sequence` drafts the sequence of operations from what the station does export, so you know what the equipment does before you integrate with it or change it.
+
+It covers air handlers and rooftop units, VAV boxes, fan coils, heat pumps, and the hot water (boiler) and chilled water plants. Points are found by role from their tags and the words in their names (`SF_C`, `SAT_SP`, `CLG_VLV`, `HWS_T`, `BLR1_EN`), so the site does not have to be perfectly tagged.
+
+Every statement in the draft is marked:
+
+- **Confirmed**: stated by the controller itself. `read_control_details` reads, read-only, every BACnet Loop object (the PID loop's controlled point, setpoint, output, direct/reverse action, gains and output limits) and the alarm limits set on each point. Who holds each output's priority array (the station's own logic at 16, or an override) is also stated.
+- **Observed**: inferred from trend history, with a confidence and the evidence behind it. It finds run schedules; interlocks and proofs, with the delay (status proves 300 s after the command); setpoints that are fixed or reset from outside air, as a straight-line schedule (16 °C at 10 °C OAT to 13 °C at 21 °C); outdoor air lockouts and plant enable points with their hysteresis; economizer high limits and the outside air minimum; heating and cooling start points around the zone setpoints; heat pump changeover; boiler and chiller staging, lead/lag rotation, pump lead/standby and flow-proof interlocks.
+- **Unknown**: what the data cannot show yet: no point for it, no history, or the condition never happened in the window (heating in summer). Run it over a window that spans more weather to fill these in.
+
+Observed statements are patterns in data, not a reading of the program. Treat the draft as a starting point to verify. `build_test_plan=true` saves a commissioning plan whose passive steps check each observed statement against history (run it with `cx_run_passive`). With `seqinfer.active_checks: true` in config.yaml, `include_active=true` also adds setpoint-bump tests for VAV boxes, fan coils and heat pumps; each goes through `cx_propose_test`, needs your agreement, runs at the write priority and is released afterwards. The draft is saved to `reports\<station>\soo_<equip>_<date>.md`.
+
+Niagara exports Loop objects only where the station has a BACnet export for them, so on many sites everything is Observed. That is normal.
+
+Tested on a synthetic site with known sequences (`tests/test_seqinfer.py`: an air handler, a VAV box, a heat pump, a fan coil, a two-boiler plant and a chiller plant over two weeks) and against the simulator's Loop object; not yet on a real site's history.
+
 ## Energy
 
 `energy_summary` reports utility use from the station's meters. It reads counters, rate points and the station's own meter histories, and recognises meters by their BACnet units, tags and names.
@@ -622,7 +641,7 @@ Run `doctor.bat` first: it checks each of these and names the fix.
 
 ## What has been tested, and what has not
 
-Tested: the full stack against simulated controllers on Linux with Python 3.13 and 3.14, through a real MCP client over stdio. `e2e_sim.py` (84 checks) covers the original tools. `e2e_features.py` covers two stations at once: alarms, schedule edits and refusals, per-station overrides, fault rules, passive and active commissioning, and reports. `e2e_vendors.py` (48 checks) covers the vendor bolt-ons and field checks against a simulated ECLYPSE. The offline suites also pass. CI runs all of them on every push.
+Tested: the full stack against simulated controllers on Linux with Python 3.13 and 3.14, through a real MCP client over stdio. `e2e_sim.py` (84 checks) covers the original tools. `e2e_features.py` covers two stations at once: alarms, schedule edits and refusals, per-station overrides, fault rules, passive and active commissioning, sequence inference, and reports. `e2e_vendors.py` (48 checks) covers the vendor bolt-ons and field checks against a simulated ECLYPSE. The offline suites also pass. CI runs all of them on every push.
 
 The alarms, schedules, multi-station support, fault detection, commissioning, reports and 223P export have **only been tested against the simulator**. Before relying on them, try each one on a bench JACE.
 

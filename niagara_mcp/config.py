@@ -181,6 +181,16 @@ DEFAULTS: dict[str, Any] = {
         "temp_c_range": [-45.0, 130.0],
         "humidity_range": [0.0, 100.0],
     },
+    # Sequence inference (infer_sequence): draft a sequence of operations from trends and controller settings.
+    # active_checks lets infer_sequence add active steps (setpoint bumps) to the test plan it builds; each
+    # still goes through cx_propose_test and the user's confirmation, at the write priority, and is released.
+    "seqinfer": {
+        "days": 14,
+        "sample_min": 5,
+        "stale_min": 60,
+        "valve_open_pct": 5.0,
+        "active_checks": False,
+    },
     # Vendor bolt-ons (niagara_mcp/vendors/): auto uses the ones whose devices answer; none; or a list of ids
     "vendors": {"enabled": "auto"},
     # Niagara Fox hello (fox.py): before login a station tells who built it (licence brandId), its Niagara build,
