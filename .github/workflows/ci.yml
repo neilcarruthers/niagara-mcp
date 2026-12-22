@@ -34,6 +34,7 @@ jobs:
           python tests/test_pointhistory.py
           python tests/test_diagnosis.py
           python tests/test_notify.py
+          python tests/test_timed_release.py
           python tests/test_cx.py
           python tests/test_energy.py
           python tests/test_s223.py

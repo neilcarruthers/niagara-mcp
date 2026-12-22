@@ -420,6 +420,8 @@ The poller can send a message by email or to Teams when something new goes wrong
 - **Email:** any SMTP server with TLS. Many Microsoft 365 tenants no longer allow password sign-in for SMTP; use Teams or a relay there.
 - **Test it:** `niagara-mcp-notify --test`, or `--dry-run` to see what would go out.
 
+If the computer that runs the poller is off, nothing is sent, not even that.
+
 Alarm and point names leave the building in these messages. The webhook URL and passwords are only ever read from environment variables.
 
 ## ASHRAE 223P models

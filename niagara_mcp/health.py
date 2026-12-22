@@ -16,10 +16,15 @@ WINDOW_S = 1800.0
 DEFAULTS = {"cpu_pct": 80.0, "cpu_critical_pct": 95.0, "heap_pct": 85.0, "heap_critical_pct": 95.0, "mem_free_mb": 50.0}
 
 
-def _values(conn: sqlite3.Connection, name: str, since: float) -> list[float]:
+def _values(conn: sqlite3.Connection, name: str, since: float, settled: bool = False) -> list[float]:
+    """The point's values since then. settled: nothing until it has been watched for a quarter of an hour, because one
+    high CPU sample, or a heap that has not been collected yet, means nothing."""
     row = conn.execute("SELECT p.id, c.value, c.ts FROM points p JOIN current c ON c.point_id=p.id "
                        "WHERE p.name=? COLLATE NOCASE AND p.present=1", (name,)).fetchone()
     if row is None or row["value"] is None or row["ts"] is None or row["ts"] < since:
+        return []
+    if settled and conn.execute("SELECT 1 FROM readings WHERE point_id=? AND ts BETWEEN ? AND ? LIMIT 1",
+                                (row["id"], since - WINDOW_S, since + WINDOW_S / 2)).fetchone() is None:
         return []
     vals = [float(r["value"]) for r in conn.execute(
         "SELECT value FROM readings WHERE point_id=? AND ts>=? AND value IS NOT NULL", (row["id"], since))]
@@ -38,7 +43,7 @@ def assess(conn: sqlite3.Connection, cfg, now: float | None = None) -> list[dict
     def add(level, what, value, limit, message):
         out.append({"level": level, "what": what, "value": round(value, 1), "limit": limit, "message": message})
 
-    cpu = _values(conn, names["cpu_pct"], since) if "cpu_pct" in names else []
+    cpu = _values(conn, names["cpu_pct"], since, True) if "cpu_pct" in names else []
     if cpu:
         v = statistics.median(cpu)
         if v >= float(lim["cpu_pct"]):
@@ -46,7 +51,7 @@ def assess(conn: sqlite3.Connection, cfg, now: float | None = None) -> list[dict
                 f"Station CPU is around {v:.0f}% (limit {float(lim['cpu_pct']):g}%). Look for fast poll rates or COV on the "
                 "driver networks, program objects in a loop, and history or graphics load.")
     if "heap_used_mb" in names and "heap_max_mb" in names:
-        used, top = _values(conn, names["heap_used_mb"], since), _values(conn, names["heap_max_mb"], since)
+        used, top = _values(conn, names["heap_used_mb"], since, True), _values(conn, names["heap_max_mb"], since)
         if used and top and max(top) > 0:
             v = 100.0 * min(used) / max(top)
             if v >= float(lim["heap_pct"]):

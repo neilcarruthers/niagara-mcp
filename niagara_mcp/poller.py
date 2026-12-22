@@ -259,7 +259,7 @@ class Poller:
         for inst in instances:
             try:
                 async with self.io_lock:
-                    found[str(inst)] = await self.client.read_calendar(inst)
+                    found[str(inst)] = {**await self.client.read_calendar(inst), "read_ts": db.now()}
             except BacnetError as exc:
                 if exc.kind == "timeout":
                     raise
@@ -949,7 +949,8 @@ class Poller:
             timed = db.jl(cmd["payload"]) if cmd["payload"] else {}
             if kind == "release" and "auto_value" in timed:
                 held = before["priority_array"][prio - 1] if before["priority_array"] else None
-                if not overrides.values_match(t, held, timed["auto_value"]):
+                ours = [timed["auto_value"], *timed.get("auto_also", [])]
+                if held is None or not any(overrides.values_match(t, held, v) for v in ours):
                     # someone else has written this level since: what is there now is theirs, not ours to clear
                     with db.transaction(self.conn):
                         self.conn.execute("DELETE FROM active_overrides WHERE point_id=?", (point["id"],))
@@ -965,13 +966,20 @@ class Poller:
                 await self.client.write_priority(t, i, value, prio)
             except BacnetError as exc:
                 if exc.kind == "timeout":
+                    if kind == "override":
+                        self._track_unconfirmed(point, value, prio, cmd, timed)
                     raise BacnetError(
                         "unconfirmed",
                         f"The JACE did not acknowledge the write to {point['name']}, so it may or may not "
                         "have taken effect. Check the point with get_priority_array before trying again.",
                     ) from None
                 raise
-            after = await self._snapshot(point)
+            try:
+                after = await self._snapshot(point)
+            except BacnetError:
+                if kind == "override":
+                    self._track_unconfirmed(point, value, prio, cmd, timed)
+                raise
         slot = after["priority_array"][prio - 1] if after["priority_array"] else None
         slot_ok = overrides.values_match(t, slot, value)
         in_control = after["active_priority"] == prio if kind == "override" else None
@@ -1020,6 +1028,19 @@ class Poller:
             )
         return result
 
+    def _track_unconfirmed(self, point, value, prio: int, cmd, timed: dict) -> None:
+        """The write may have landed. Track it as if it did, so it is listed and its time limit still applies: the
+        automatic release looks at what the level holds first, so it does no harm if the write never arrived."""
+        was = self.conn.execute("SELECT value FROM active_overrides WHERE point_id=?", (point["id"],)).fetchone()
+        after_s = timed.get("release_after_s")
+        with db.transaction(self.conn):
+            if was is not None:     # then the level may still hold the earlier override, which is ours too
+                self.conn.execute("UPDATE commands SET payload=? WHERE id=?", (db.jd({**timed, "replaced": was["value"]}), cmd["id"]))
+            self.conn.execute(
+                "INSERT OR REPLACE INTO active_overrides(point_id, value, priority, reason, set_ts, command_id, release_ts) "
+                "VALUES (?,?,?,?,?,?,?)", (point["id"], value, prio, f"{cmd['reason']} (write not confirmed)", db.now(), cmd["id"],
+                                           db.now() + float(after_s) if after_s else None))
+
     def _queue_due_releases(self) -> None:
         """Overrides whose time is up. A release that fails is tried again every five minutes until it works."""
         now = db.now()
@@ -1030,8 +1051,10 @@ class Poller:
                                  "status IN ('pending','running')", (o["point_id"],)).fetchone():
                 continue
             self._release_retry[o["command_id"]] = now + 300.0
+            placed = self.conn.execute("SELECT payload FROM commands WHERE id=?", (o["command_id"],)).fetchone()
+            replaced = (db.jl(placed["payload"]) or {}).get("replaced") if placed and placed["payload"] else None
             db.enqueue_command(self.conn, "release", o["point_id"], None, o["priority"], "time limit reached",
-                               {"auto_value": o["value"]})
+                               {"auto_value": o["value"], **({"auto_also": [replaced]} if replaced is not None else {})})
 
     async def run_commands(self) -> int:
         self._queue_due_releases()

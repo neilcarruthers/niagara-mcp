@@ -997,6 +997,10 @@ def list_active_overrides() -> dict:
                   "units": tagger.unit_symbol(r["units"]) or None, "priority": r["priority"],
                   "since": _iso(r["set_ts"]), "reason": r["reason"],
                   "released_automatically_at": _iso(r["release_ts"])} for r in rows]
+        for item, r in zip(items, rows, strict=True):
+            if r["release_ts"] and db.now() - r["release_ts"] > 60:
+                item["overdue"] = ("Its time limit has passed but it has not been released. The poller tries again every five "
+                                   "minutes while it runs; the audit log says why it failed.")
         return {"count": len(items), "overrides": items,
                 "note": "Tracks overrides written through this server only. Use get_priority_array to see everything on a point."}
 
@@ -1650,7 +1654,8 @@ def _calendars(conn: sqlite3.Connection) -> dict:
 
 def _calendar_public(c: dict) -> dict:
     out = {"calendar": c.get("name"), "object": f"calendar:{c.get('instance')}",
-           "dates": [sched.describe_when(d) for d in c.get("dates") or []], "today_is_in_it": c.get("active")}
+           "dates": [sched.describe_when(d) for d in c.get("dates") or []], "active_when_read": c.get("active"),
+           "read_at": _iso(c.get("read_ts"))}
     if c.get("error"):
         out["error"] = c["error"]
     return out
@@ -2854,6 +2859,14 @@ async def read_controller(address: str, compare: bool = True, max_points: int = 
     addr = (address or "").strip()
     if not re.fullmatch(r"(\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?|\d{1,5}:\d{1,3}|\d{1,5}:\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?)", addr):
         raise ToolError("address: network:MAC (2001:5) or an IP (10.0.0.40 or 10.0.0.40:47809). network_scan lists them.")
+    if ":" in addr and "." not in addr:
+        net, mac = (int(x) for x in addr.split(":"))
+        if not 1 <= net <= 65534 or mac > 254:
+            raise ToolError("network is 1 to 65534 and MAC 0 to 254 (255 is a broadcast).")
+    else:
+        ip, _, port = addr.split(":", 1)[-1].partition(":") if re.match(r"\d+:\d+\.", addr) else addr.partition(":")
+        if any(int(x) > 255 for x in ip.split(".")) or ip.startswith(("0.", "255.")) or (port and not 1 <= int(port) <= 65535):
+            raise ToolError(f"{addr} is not a valid IP address.")
     data = await _command("read_device", payload={"address": addr, "max_points": max_points}, timeout=120,
                           pending_msg="The controller is still being read. Try again with a smaller max_points.")
     rows, matched, differ, in_hand = [], 0, [], []
