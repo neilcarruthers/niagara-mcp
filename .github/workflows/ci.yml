@@ -59,6 +59,9 @@ jobs:
       - name: Niagara 4 export profile (identity, multistate, denied write, slot-path names, licence off)
         run: python tests/e2e_niagara.py
         timeout-minutes: 10
+      - name: Virtual JACE (field controllers, routed trunks, faults)
+        run: python tests/e2e_vjace.py
+        timeout-minutes: 10
       - name: Vendor bolt-ons and field tools against a simulated ECLYPSE
         run: python tests/e2e_vendors.py
         timeout-minutes: 10

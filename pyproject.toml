@@ -54,6 +54,7 @@ niagara-mcp = "niagara_mcp.__main__:main"
 niagara-mcp-poller = "niagara_mcp.poller:main"
 niagara-mcp-setup = "niagara_mcp.niagara_setup:main"
 niagara-mcp-sim = "niagara_mcp.sim_jace:main"
+niagara-mcp-vjace = "niagara_mcp.vjace.app:main"
 niagara-mcp-report = "niagara_mcp.report:main"
 niagara-mcp-bacnet = "niagara_mcp.bacnet_client:main"
 niagara-mcp-s223 = "niagara_mcp.s223:main"
@@ -75,9 +76,9 @@ packages = ["niagara_mcp"]
 include = [
     "/niagara_mcp",
     "/tests",
-    "/server.py", "/poller.py", "/niagara_setup.py", "/sim_jace.py", "/report.py", "/bacnet_client.py", "/s223.py",
+    "/server.py", "/poller.py", "/niagara_setup.py", "/sim_jace.py", "/vjace.py", "/report.py", "/bacnet_client.py", "/s223.py",
     "/requirements.txt", "/server.json", "/claude_desktop_config.example.json", "/claude_desktop_config.pip.example.json",
-    "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md", "/LICENSE",
+    "/docs", "/README.md", "/CHANGELOG.md", "/CONTRIBUTING.md", "/SECURITY.md", "/LICENSE",
 ]
 
 [tool.ruff]

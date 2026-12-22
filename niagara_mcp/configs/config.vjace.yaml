@@ -1,0 +1,78 @@
+# Config for running against the virtual JACE (python vjace.py; docs/VIRTUAL_JACE.md).
+# Point NIAGARA_MCP_CONFIG at this file. It keeps its own database, so bench data never mixes with a real station's.
+# When the virtual JACE runs on another machine, change jace_address, bbmd_address and local_ip.
+
+site:
+  id: virtual-jace
+  name: Virtual JACE bench
+  tz: America/Winnipeg
+
+paths:
+  db: data/vjace.db
+  exports: data/exports_vjace
+  audit_log: audit.vjace.log
+  logs: logs
+
+bacnet:
+  local_ip: 127.0.0.1/24
+  local_port: 47808
+  local_device_instance: 3056001
+  jace_address: 127.0.0.1:47809
+  jace_device_instance: 1001
+  bbmd_address: 127.0.0.1:47809   # the virtual JACE is also a BBMD: this is how network_scan reaches the trunks
+  bbmd_ttl: 900
+  apdu_timeout_ms: 1500
+  apdu_retries: 1
+
+health_points:
+  cpu_pct: Sys_CPU_Pct
+  heap_used_mb: Sys_Heap_Used_MB
+  heap_max_mb: Sys_Heap_Max_MB
+  mem_free_mb: Sys_Mem_Free_MB
+  ru_used: null
+
+poller:
+  poll_interval_s: 5
+  heartbeat_s: 60
+  object_list_refresh_s: 60
+  command_check_s: 0.5
+  retention_days: 90
+  rpm_batch: 20
+
+histories:
+  enabled: true
+  sync_interval_s: 5
+  backfill_days: 0
+  records_per_request: 18
+  max_requests_per_pass: 200
+
+writes:
+  enabled: true
+  priority: 8
+  token_ttl_s: 120
+  allowlist:
+    MCP_Test_SP: {min: 15, max: 28}
+    MCP_Test_Cmd: {}
+    MCP_Test_P10: {min: 15, max: 28}   # only priority 10 is BACnet Writable: the station refuses the write
+    MCP_Test_Mode: {}
+    AHU1_SAT_SP: {min: 12, max: 20}
+    AHU1_DSP_SP: {min: 100, max: 350}
+    AHU1_SF_Cmd: {}
+    AHU1_HW_Vlv: {min: 0, max: 100}
+    HW_HWS_SP: {min: 50, max: 85}
+    HWP1_Spd: {min: 25, max: 100}
+    VAV1_01_ZNT_SP: {min: 18, max: 25}
+    VAV1_02_ZNT_SP: {min: 18, max: 25}
+    VAV1_03_ZNT_SP: {min: 18, max: 25}
+    VAV1_03_Dmpr: {min: 0, max: 100}
+    FCU1_ZNT_SP: {min: 16, max: 25}
+    EF1_Cmd: {}
+    BLR1_Ena: {}                       # allowed here, but not BACnet Writable on the station: refused there
+  schedules:
+    Occ_Sched_AHU1: {}
+    Occ_Sched_Gym: {}
+    Lobby_SP_Sched: {values: [16, 17, 18, 19, 20, 21, 22]}   # the station refuses this one
+
+fox:
+  enabled: true
+  port: 1911

@@ -84,7 +84,7 @@ def ontology_path() -> Path:
     return Path(env).expanduser() if env else home() / "ontology" / "223p.ttl"
 
 
-BUNDLED_CONFIGS = ("config.example.yaml", "config.sim.yaml", "config.multi.yaml")
+BUNDLED_CONFIGS = ("config.example.yaml", "config.sim.yaml", "config.multi.yaml", "config.vjace.yaml")
 
 
 def configs_dir() -> Path:

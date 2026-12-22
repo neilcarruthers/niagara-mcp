@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New virtual JACE bench (`vjace.py`, `niagara-mcp-vjace`, docs/VIRTUAL_JACE.md): a simulated Niagara station that polls twelve simulated field controllers over BACnet on two routed trunks and BACnet/IP, with a building model behind them, station histories, schedules, alarms, a Loop object, a Fox hello, switchable faults and a local bench page. `tests/e2e_vjace.py` runs it with the poller and the MCP server.
+
 ## 1.9.0 (2026-12-14)
 
 - Live Model_Name / Firmware_Revision strings for Siemens, Honeywell, Trane, Schneider, Distech, iSMA, JCI and Reliable added to the guides from published scan data; Siemens PX Modular (`PXC64-U + PXA30-W2`, `PXA40-W2`) and Desigo CC `Insight`, and a bare Schneider `AS`, now match product lines.
