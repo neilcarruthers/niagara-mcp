@@ -25,7 +25,7 @@ from bacpypes3.constructeddata import ListOf
 from bacpypes3.errors import ExecutionError
 from bacpypes3.local.object import Object as LocalObject
 from bacpypes3.pdu import Address
-from bacpypes3.primitivedata import Date, Enumerated, Null, ObjectIdentifier, Real, Time
+from bacpypes3.primitivedata import Boolean, Date, Enumerated, Null, ObjectIdentifier, Real, Time
 
 from ..sim_jace import NIAGARA_IDENTITY
 from .bacnet import LONG, WIRE, make_device, make_object, number, wire_value
@@ -40,6 +40,11 @@ REPLY_RECORDS = 18  # records that fit a 480-byte reply (README)
 
 class TrendLogObject(LocalObject, bo.TrendLogObject):
     pass
+
+
+class CalendarObject(LocalObject, bo.CalendarObject):
+    async def _post_init(self):
+        """The stack looks for a notification class here; a Calendar object has none."""
 
 
 class NotificationClassObject(LocalObject, bo.NotificationClassObject):
@@ -114,7 +119,11 @@ class Schedule(LocalObject, bo.ScheduleObject):
         weekly, exceptions = self.plan()
         sec = local.hour * 3600 + local.minute * 60 + local.second
         for _prio, period, entries in exceptions:
-            if _covers(getattr(period, "calendarEntry", None), local.date()):
+            if getattr(period, "calendarReference", None) is not None:
+                hit = any(_covers(ce, local.date()) for ce in self._station.calendar.dateList)
+            else:
+                hit = _covers(getattr(period, "calendarEntry", None), local.date())
+            if hit:
                 hit = [v for t, v in entries if t <= sec]
                 if hit and hit[-1] is not None:
                     return hit[-1]
@@ -248,6 +257,7 @@ class Station:
         else:
             self.dp_pi.reset(55)
             self.command("HWP1_Spd", 55.0 if self.points["HWP1_Cmd"].value > 0 else 0.0, LOGIC)
+        self.calendar.presentValue = Boolean(any(_covers(ce, local.date()) for ce in self.calendar.dateList))
         for inst, s in self.schedules.items():
             s.presentValue = Real(v[inst]) if SCHEDULES[inst - 1][2] == "real" else Enumerated(int(v[inst]))
 
@@ -395,6 +405,11 @@ class Station:
     # ------------------------------------------------------------ export table
     def _make_schedules(self) -> None:
         self.schedules: dict[int, Schedule] = {}
+        # a Niagara CalendarSchedule exports as a Calendar object; the gym schedule refers to it
+        self.calendar = CalendarObject(
+            objectIdentifier=("calendar", 1), objectName="Holidays", description="Statutory holidays and shutdown", presentValue=False,
+            dateList=[CalendarEntry(date=Date((255, m, d, 255))) for m, d in ((1, 1), (7, 1), (12, 25), (12, 26))]
+            + [CalendarEntry(dateRange=DateRange(startDate=Date((127, 7, 5, 255)), endDate=Date((127, 7, 9, 255))))])
         for inst, name, kind, on, off, t_on, t_off, desc, writable in SCHEDULES:
             def wire(v, kind=kind):
                 return Real(float(v)) if kind == "real" else Enumerated(int(v))
@@ -404,6 +419,9 @@ class Station:
             if inst == 1:   # closed on Christmas Day
                 exc = [SpecialEvent(period=SpecialEventPeriod(calendarEntry=CalendarEntry(date=Date((255, 12, 25, 255)))),
                                     listOfTimeValues=[TimeValue(time=Time("00:00:00"), value=wire(off))], eventPriority=10)]
+            if inst == 2:   # closed on every date in the Holidays calendar
+                exc = [SpecialEvent(period=SpecialEventPeriod(calendarReference=ObjectIdentifier("calendar,1")),
+                                    listOfTimeValues=[TimeValue(time=Time("00:00:00"), value=wire(off))], eventPriority=12)]
             anyday = Date((255, 255, 255, 255))
             s = Schedule(objectIdentifier=("schedule", inst), objectName=name, description=desc, presentValue=wire(off),
                          scheduleDefault=wire(off), effectivePeriod=DateRange(startDate=anyday, endDate=anyday),
@@ -433,6 +451,7 @@ class Station:
         for p in order:
             app.add_object(make_object(p, name=self.display_name(p), on_write=self.on_bacnet_write, allowed=p.export_at))
         self._export_histories(tz)
+        app.add_object(self.calendar)
         for s in self.schedules.values():
             app.add_object(s)
 

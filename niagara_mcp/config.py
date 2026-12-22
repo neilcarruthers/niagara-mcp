@@ -124,6 +124,9 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "priority": 8,
         "token_ttl_s": 120,
+        # Minutes until the poller releases an override by itself, when the request does not say. None = it stays
+        # until someone releases it.
+        "release_after_min": None,
         "command_timeout_s": 15,
         # object name -> limits. Analog points need min and max.
         "allowlist": {},
@@ -180,7 +183,24 @@ DEFAULTS: dict[str, Any] = {
         "stale_min": 60,
         "temp_c_range": [-45.0, 130.0],
         "humidity_range": [0.0, 100.0],
+        # rules that compare several points of one unit (fddrules.py)
+        "settle_min": 15,
+        "leak_dt_c": 3.0,
+        "fan_heat_c": 1.5,
+        "oa_fraction_error": 0.4,
+        "min_oat_rat_split_c": 6.0,
+        "off_setpoint_min": 60,
+        "air_off_setpoint_c": 3.0,
+        "hot_water_off_setpoint_c": 8.0,
+        "chilled_water_off_setpoint_c": 3.0,
+        "airflow_error_pct": 25.0,
     },
+    # Warnings about the station itself (health.py), judged over the last half hour.
+    "health_limits": {"cpu_pct": 80.0, "cpu_critical_pct": 95.0, "heap_pct": 85.0, "heap_critical_pct": 95.0, "mem_free_mb": 50.0},
+    # comfort_report: how far a zone may be from setpoint and still count as comfortable.
+    "comfort": {"tolerance_c": 1.5, "min_coverage_pct": 25.0},
+    # Messages by email or Teams (notify.py). Off by default; secrets come from environment variables.
+    "notify": {"enabled": False},
     # Sequence inference (infer_sequence): draft a sequence of operations from trends and controller settings.
     # active_checks lets infer_sequence add active steps (setpoint bumps) to the test plan it builds; each
     # still goes through cx_propose_test and the user's confirmation, at the write priority, and is released.
@@ -469,6 +489,14 @@ def validate(cfg: Config) -> None:
     problem = vendors.validate(cfg)
     if problem:
         raise ConfigError(f"{_where(cfg)}{problem}")
+    from . import notify
+
+    problem = notify.validate(cfg)
+    if problem:
+        raise ConfigError(f"{_where(cfg)}{problem}")
+    after = cfg.data["writes"].get("release_after_min")
+    if after is not None and (isinstance(after, bool) or not isinstance(after, (int, float)) or not 1 <= after <= 10080):
+        raise ConfigError(f"{_where(cfg)}writes.release_after_min must be 1 to 10080 minutes, or empty")
     sched = cfg.data["writes"].get("schedules") or {}
     if not isinstance(sched, dict):
         raise ConfigError(f"{_where(cfg)}writes.schedules must be a mapping of schedule name -> options")

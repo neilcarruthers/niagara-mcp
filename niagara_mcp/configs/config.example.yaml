@@ -54,6 +54,7 @@ writes:
   enabled: true
   priority: 8                         # manual operator. 1-7 are refused in code.
   token_ttl_s: 120
+  release_after_min: null             # e.g. 120: overrides are released after two hours unless the request says otherwise
   # Only these object names can ever be written. Analog points need min and max.
   allowlist:
     MCP_Test_SP: {min: 15, max: 28}
@@ -136,6 +137,38 @@ fdd:
   max_starts_per_hour: 6              # more starts than this = short cycling
   temp_c_range: [-45.0, 130.0]
   humidity_range: [0.0, 100.0]
+  # rules that compare several points of one unit
+  settle_min: 15                      # fan on and valve shut this long before a leak counts
+  leak_dt_c: 3.0                      # °C across a coil with its valve shut
+  fan_heat_c: 1.5                     # allowance for fan heat in the supply air
+  oa_fraction_error: 0.4              # mixed air implies this much more or less outside air than the damper command
+  min_oat_rat_split_c: 6.0            # below this outside/return difference the mixed air says nothing
+  off_setpoint_min: 60
+  air_off_setpoint_c: 3.0
+  hot_water_off_setpoint_c: 8.0
+  chilled_water_off_setpoint_c: 3.0
+  airflow_error_pct: 25.0
+
+# Warnings about the JACE itself (get_station_health, building_report, notifications), judged over half an hour.
+# These limits are this tool's own, not Tridium's.
+health_limits: {cpu_pct: 80, cpu_critical_pct: 95, heap_pct: 85, heap_critical_pct: 95, mem_free_mb: 50}
+
+# comfort_report: a zone this close to setpoint counts as comfortable. Occupied hours are under energy.
+comfort: {tolerance_c: 1.5}
+
+# Messages from the poller: new problems grouped by likely cause, a station that stops answering, overrides left in
+# place, and the weekly report. Secrets go in environment variables on the computer that runs the poller; only their
+# names go here. Try it with: niagara-mcp-notify --test
+# notify:
+#   enabled: true
+#   min_interval_min: 15              # at most one message in this time; the rest wait and go together
+#   alarm_hold_s: 120                 # an alarm must last this long first
+#   offline_after_min: 10
+#   override_reminder_h: 24           # 0 = never
+#   weekly_report: {day: 0, time: "07:00"}   # Monday = 0, site time
+#   webhook: {url_env: TEAMS_WEBHOOK_URL, format: teams}   # json sends {station, subject, text} instead
+#   email: {host: smtp.example.com, port: 587, tls: starttls, from: bas@example.com, to: [tech@example.com],
+#           user_env: SMTP_USER, password_env: SMTP_PASSWORD}
 
 tagging:
   exclude:

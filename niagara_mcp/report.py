@@ -102,16 +102,19 @@ def _health_section(conn, cfg: Config, start: float, end: float) -> list[str]:
                 lines.append(f"- {label}: now {now_v}, average {agg['av']:.1f}, peak {agg['mx']:g}")
             else:
                 lines.append(f"- {label}: now {now_v}")
+        from . import health
+
+        lines += [f"- **{w['level'].capitalize()}:** {w['message']}" for w in health.assess(conn, cfg)]
     else:
         lines.append("- Plain BACnet controller: no station CPU or memory points.")
     return lines + [""]
 
 
 def _alarm_section(conn, start: float, end: float, tz) -> list[str]:
+    from . import rootcause
+
     lines = ["## Alarms", ""]
-    active = conn.execute(
-        "SELECT a.*, p.name, p.equip_id FROM alarms a JOIN points p ON p.id=a.point_id "
-        "WHERE a.end_ts IS NULL ORDER BY a.start_ts").fetchall()
+    active = rootcause.merge(rootcause.active_rows(conn))
     # alarms overlapping the period; a flapping alarm counts once per return
     started = conn.execute(
         "SELECT COALESCE(SUM(1 + flaps), 0) AS n FROM alarms WHERE start_ts <= ? AND (end_ts IS NULL OR end_ts >= ?)",
@@ -122,6 +125,9 @@ def _alarm_section(conn, start: float, end: float, tz) -> list[str]:
         "GROUP BY a.point_id ORDER BY n DESC, secs DESC LIMIT 5", (end, end, start, end, start)).fetchall()
     lines.append(f"{len(active)} active now; {started} alarm or fault occurrences in the period (flaps included).")
     lines.append("")
+    causes = [g for g in rootcause.group(conn, active, end) if g["kind"] != "unexplained"]
+    if causes:
+        lines += ["Likely causes, largest first:", ""] + [f"- {g['cause']}" for g in causes] + [""]
     if active:
         lines += _table(["Point", "Equipment", "Kind", "Event state", "Since", "For"],
                         [[a["name"], a["equip_id"], a["kind"], a["event_state"], _fmt_ts(a["start_ts"], tz),
@@ -148,6 +154,15 @@ def _fault_section(conn, cfg: Config, start: float, end: float) -> list[str]:
     return lines + [fdd.summarize(result).strip(), ""]
 
 
+def _comfort_section(conn, cfg: Config, start: float, end: float, tz) -> list[str]:
+    from . import comfort
+
+    r = comfort.report(conn, cfg, start, end, tz)
+    if not r["zones"] and not r["runtime"]:
+        return []
+    return ["## Comfort and runtime", "", comfort.summarize(r).strip(), ""]
+
+
 def _energy_section(conn, cfg: Config, start: float, end: float, tz) -> list[str]:
     from . import energy
 
@@ -162,11 +177,11 @@ def _override_section(conn, start: float, end: float, tz) -> list[str]:
     active = conn.execute(
         "SELECT o.*, p.name FROM active_overrides o JOIN points p ON p.id=o.point_id ORDER BY o.set_ts").fetchall()
     if active:
-        lines.append(f"{len(active)} override(s) still in place (they do not expire on their own):")
+        lines.append(f"{len(active)} override(s) still in place:")
         lines.append("")
-        lines += _table(["Point", "Value", "Priority", "Set", "Age", "Reason"],
+        lines += _table(["Point", "Value", "Priority", "Set", "Age", "Released by itself", "Reason"],
                         [[o["name"], o["value"], o["priority"], _fmt_ts(o["set_ts"], tz), _dur(end - o["set_ts"]),
-                          o["reason"]] for o in active])
+                          _fmt_ts(o["release_ts"], tz) if o["release_ts"] else "no", o["reason"]] for o in active])
         lines.append("")
     else:
         lines += ["No overrides in place.", ""]
@@ -234,6 +249,7 @@ def build(conn: sqlite3.Connection, cfg: Config, days: float = 7.0, end: float |
         lambda: _health_section(conn, cfg, start, end),
         lambda: _alarm_section(conn, start, end, tz),
         lambda: _fault_section(conn, cfg, start, end),
+        lambda: _comfort_section(conn, cfg, start, end, tz),
         lambda: _energy_section(conn, cfg, start, end, tz),
         lambda: _override_section(conn, start, end, tz),
         lambda: _tagging_section(conn),

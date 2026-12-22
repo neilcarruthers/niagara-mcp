@@ -82,6 +82,7 @@ This gives you these commands:
 | `niagara-mcp-sim` | simulated JACE | `python sim_jace.py` / `run_sim.bat` |
 | `niagara-mcp-vjace` | virtual JACE with field controllers ([docs](docs/VIRTUAL_JACE.md)) | `python vjace.py` / `run_vjace.bat` |
 | `niagara-mcp-report` | building health report | `python report.py` |
+| `niagara-mcp-notify` | test the email / Teams notifications | `python -m niagara_mcp.notify` |
 | `niagara-mcp-s223` | 223P ontology fetch, export and validation | `python s223.py` |
 
 `python -m niagara_mcp` also starts the server. Where the files go (config, database, logs) is described under [Where files live](#where-files-live).
@@ -224,14 +225,15 @@ A pip install with nothing set uses the per-user folder. `niagara-mcp-setup init
 | Tagging | `find_points`, `get_equip`, `review_tags`, `approve_tags`, `tag_coverage`, `add_abbreviation`, `retag`, `export_model` (Haystack, Brick, 223P, CSV), `import_niagara_tags` |
 | Drawings | `drawing_extract_schema`, `load_drawing_extract`, `crosscheck_drawing_pdf`, `review_graph`, `approve_graph`, `trace`, `get_equip_graph` |
 | Stations | `list_stations` (every tool also takes an optional `station`) |
-| Alarms | `list_alarms` |
+| Alarms | `list_alarms` (grouped by likely cause) |
 | Schedules | `list_schedules`, `get_schedule`, `propose_schedule_change`, `confirm_schedule_change`, `propose_schedule_exception`, `confirm_schedule_exception` |
 | Faults | `run_fault_checks` |
+| Comfort | `comfort_report` |
 | Commissioning | `cx_save_plan`, `cx_list_plans`, `cx_get_plan`, `cx_run_passive`, `cx_propose_test`, `cx_confirm_test`, `cx_report` |
 | Sequences | `infer_sequence`, `read_control_details` |
 | Energy | `energy_summary` |
 | Reports | `building_report` |
-| Field checks | `override_sweep`, `network_scan`, `device_inventory`, `fox_hello` (Niagara only, off by default), `check_clock`, `alarm_audit`, `snapshot_settings`, `compare_settings` |
+| Field checks | `override_sweep`, `network_scan`, `read_controller`, `device_inventory`, `fox_hello` (Niagara only, off by default), `check_clock`, `alarm_audit`, `snapshot_settings`, `compare_settings` |
 | Points lists | `export_points_list` (CSV, Excel, EDE), `import_points_list`, `compare_points_list` |
 | Vendor bolt-ons | `vendor_info`, `vendor_checks`, `vendor_guide`, `vendor_api` |
 
@@ -318,6 +320,7 @@ Tools any station gets, built from what techs repeat on every job:
 | --- | --- |
 | `override_sweep` | Reads every commandable point's priority array, relinquish default and out-of-service flag in one pass. Shows what is in hand and at which priority (with the ASHRAE or vendor meaning), anything at priorities 1-7, priority-8 overrides not placed through this tool, and setpoints that fall back to 0. |
 | `network_scan` | Who-Is across the network, MS/TP trunks included: duplicate instances, MAC gaps and duplicates per trunk, slave-only MACs above 127, devices that stopped answering, and each device's bolt-on. |
+| `read_controller` | Reads one field controller directly, past the station (`2001:5` or an IP): points, live values, priority arrays, and how they differ from the station's points of the same name. This is how an override made at the controller shows up. |
 | `device_inventory` | Vendor, model, firmware, database revision, max APDU and segmentation, with every change since the poller started watching (a firmware update or program download shows up). |
 | `check_clock` | The controller's clock against this computer's, in the site time zone: drift, an hour out (DST or zone), and the BACnet UTC offset and DST flag. |
 | `alarm_audit` | The points making most of the alarms, chatter (cleared within a minute), and alarms still open. |
@@ -341,7 +344,7 @@ Sites never mix: a token from one station is refused by another.
 - **Allowlists:** each station must set its own address, and its write allowlists go under that station. This keeps a point allowed at one site from being writable at another.
 - **Running the pollers:** run one per station, with `run_poller.bat <station>` or `install_poller_task.ps1 -All` (one scheduled task each).
 
-A controller on MS/TP behind a router can be addressed as `NET:MAC` (for example `2001:5`), with `local_ip` set explicitly. This has not been tested.
+A controller on MS/TP behind a router can be addressed as `NET:MAC` (for example `2001:5`), with `local_ip` set explicitly. This works against the virtual JACE's simulated trunks; it has not been tried on real MS/TP. To look at one controller now and then, `read_controller` is simpler.
 
 ## Alarms
 
@@ -356,11 +359,18 @@ Niagara sets `in-alarm` on an exported point whose component has an alarm extens
 
 From the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet) (alarm export prerequisites): only exported input, output and value objects alarm, the alarm extension must match the BACnet algorithm (for example an OutOfRangeAlarmExt on an analog point; a StatusAlarmExt is not supported), only one alarm extension per exported point is honoured, each alarm class used must be exported as a Notification Class, and Schedule and Calendar components cannot export alarms, so an alarm on a schedule never shows up here. From 4.14 the analog descriptors also expose fault high and low limits.
 
+**Likely causes.** `list_alarms` also returns `groups`, and the building report lists them:
+
+- every point of one controller in fault at once: the station lost that controller (three or more controllers at once: a trunk, router or power supply)
+- a pump, boiler or fan that is commanded on but does not prove, or reports its own alarm: the temperature alarms it would cause are put under it
+
+This is reasoning from what such equipment usually serves, not from the drawings, so it says "likely". A point that is both in alarm and in fault is listed once.
+
 An alarm that clears and comes back within two minutes is kept as one alarm, with a flap count. This stops a flickering point from filling the list. The two minutes are set by `alarms.flap_window_s`.
 
 ## Schedules
 
-BACnet Schedule objects in the export table are read at each discovery. In Workbench, export BooleanSchedule / NumericSchedule components as Schedule objects, through the **Export Table** (the Bacnet Export Manager), not the Bacnet Schedule Export Manager, which is the client-side feature that writes a Niagara schedule into someone else's device. EnumSchedule and StringSchedule export as Schedule objects too, and a CalendarSchedule exports as a Calendar. A TriggerSchedule cannot be exported. An exported enum point's range must start at 1 and have no gaps, or the object does not export at all. An exported Schedule's Priority_For_Writing defaults to 16 (all from the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet)). Writing the schedule back works the way point writes do: Tridium product support confirmed on Niagara Community that an exported schedule accepts a Weekly_Schedule write from a BACnet client once the station's `BACnet` user has write permission, and that a schedule which is itself imported from another station is read-only; JCI's FX80 PICS (an N4-based controller, LIT-12013160) marks Weekly_Schedule and Exception_Schedule writable. Both are documentation and a support answer, not a capture, so a first write on a new station is still worth checking in the schedule's editor. A station's exported schedule can also carry Null entries for its unscheduled periods (a Niagara Community report on an imported schedule; Niagara itself refuses to push a Null-valued schedule to another device); niagara-mcp reads and writes Null entries as release.
+BACnet Schedule objects in the export table are read at each discovery. In Workbench, export BooleanSchedule / NumericSchedule components as Schedule objects, through the **Export Table** (the Bacnet Export Manager), not the Bacnet Schedule Export Manager, which is the client-side feature that writes a Niagara schedule into someone else's device. EnumSchedule and StringSchedule export as Schedule objects too, and a CalendarSchedule exports as a Calendar. A TriggerSchedule cannot be exported. An exported enum point's range must start at 1 and have no gaps, or the object does not export at all. An exported Schedule's Priority_For_Writing defaults to 16 (all from the Niagara 4 BACnet Guide shipped with Niagara 4.15 (docBacnet)). Exported calendars are read too: `list_schedules` shows their dates, and an exception that refers to a calendar shows which dates it covers. Writing the schedule back works the way point writes do: Tridium product support confirmed on Niagara Community that an exported schedule accepts a Weekly_Schedule write from a BACnet client once the station's `BACnet` user has write permission, and that a schedule which is itself imported from another station is read-only; JCI's FX80 PICS (an N4-based controller, LIT-12013160) marks Weekly_Schedule and Exception_Schedule writable. Both are documentation and a support answer, not a capture, so a first write on a new station is still worth checking in the schedule's editor. A station's exported schedule can also carry Null entries for its unscheduled periods (a Niagara Community report on an imported schedule; Niagara itself refuses to push a Null-valued schedule to another device); niagara-mcp reads and writes Null entries as release.
 
 - `list_schedules` and `get_schedule` show the weekly program, Monday to Sunday.
 - `propose_schedule_change` and `confirm_schedule_change` change one day at a time. They work like overrides: two steps, allowlisted under `writes.schedules`, optional allowed values, audited.
@@ -381,15 +391,36 @@ The same rules apply as for the weekly program: allowlist, value limits, two ste
 
 ## Fault detection
 
-`run_fault_checks` runs five rules over stored history. Each finding gives the equipment, points, duration and evidence.
+`run_fault_checks` runs nine rules over stored history. Each finding gives the equipment, points, duration and evidence.
 
 - heating and cooling valves open together
 - a fan or pump whose status does not follow its command
 - short cycling (average rate, or the busiest hour)
 - a sensor stuck at one value
 - readings outside physical limits
+- a coil that heats or cools with its valve commanded shut (leaking or stuck valve), on air handlers and VAV reheat
+- mixed air temperature that does not fit the outside air damper command (stuck damper, or a wrong outside, return or mixed air sensor)
+- supply air far from setpoint with the valve wide open, or plant water far from setpoint with its pump called to run
+- VAV airflow off its setpoint (stuck damper, or not enough duct pressure)
+
+The last four compare several points of one unit. They follow the ideas of the published air handler rules (NIST APAR, ASHRAE Guideline 36) but are not an implementation of Guideline 36. A VAV box is compared with its air handler when a drawing relation says which one feeds it, or when the station has only one. When a sensor is stuck, findings that rest on it are left out and the result says so. They have been tested on the virtual JACE's building (every fault found, no false findings in five kinds of weather), not on a real site, so expect to tune the limits.
 
 Thresholds are under `fdd` in `config.yaml`. The rules go by the point tags, so tag first (`tag_coverage`). Findings are leads for a technician, not diagnoses.
+
+## Comfort and runtime
+
+`comfort_report` shows, per zone, how much of the occupied time it was within tolerance of setpoint, and how long it was too cold or too hot. Per fan, pump, boiler and compressor it shows run hours, starts and hours run outside occupied time. The building report includes it. Occupied time is the zone's own occupancy point, or the occupied hours in `config.yaml`.
+
+## Notifications
+
+The poller can send a message by email or to Teams when something new goes wrong. It is off until you set up `notify:` in `config.yaml` (see `config.example.yaml`).
+
+- **What:** new alarms grouped by likely cause, a station that stops answering, a station short of CPU, heap or memory, overrides left in place for a day, and the weekly report.
+- **Teams:** create a workflow from the "when a Teams webhook request is received" template and put its URL in an environment variable.
+- **Email:** any SMTP server with TLS. Many Microsoft 365 tenants no longer allow password sign-in for SMTP; use Teams or a relay there.
+- **Test it:** `niagara-mcp-notify --test`, or `--dry-run` to see what would go out.
+
+Alarm and point names leave the building in these messages. The webhook URL and passwords are only ever read from environment variables.
 
 ## ASHRAE 223P models
 

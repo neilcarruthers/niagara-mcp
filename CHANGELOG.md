@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `run_fault_checks`: four rules that compare several points of one unit: leaking valve, mixed air that does not fit the damper, supply air or plant water off setpoint at full output, and VAV airflow off setpoint. Findings that rest on a stuck sensor are left out, with a note. Limits are under `fdd` in `config.yaml`.
+- `list_alarms` and the building report group alarms by likely cause: a lost controller, a lost trunk, or a pump, boiler or fan that is called but not running. A point that is both in alarm and in fault is counted once.
+- `get_station_health`, the building report and notifications warn about CPU, Java heap and memory (`health_limits`).
+- Overrides can have a time limit: `propose_override(release_after_min=...)`, or `writes.release_after_min` for a site default. The poller releases them, tries again if a release fails, and leaves the level alone if someone else has written it since.
+- New `read_controller` tool: read a field controller directly at `network:MAC` or its IP, compare it with the station, and see overrides made at the controller. Read-only.
+- New `comfort_report` tool, also in the building report: time in band per zone, and run hours, starts and after-hours running per unit.
+- Notifications from the poller by email or Teams (`notify`, off by default; `niagara-mcp-notify --test`).
+- Exported Calendar objects are read, so schedule exceptions that refer to one show its dates.
 - New virtual JACE bench (`vjace.py`, `niagara-mcp-vjace`, docs/VIRTUAL_JACE.md): a simulated Niagara station that polls twelve simulated field controllers over BACnet on two routed trunks and BACnet/IP, with a building model behind them, station histories, schedules, alarms, a Loop object, a Fox hello, switchable faults and a local bench page. `tests/e2e_vjace.py` runs it with the poller and the MCP server.
 - `run_fault_checks`, `infer_sequence`, `cx_run_passive` and `energy_summary` now use the histories copied from the station wherever the poller has no samples (before it was installed, or while it was off). Before, they read only the poller's own samples, so a newly connected site showed "no history" even with years of trends on the JACE. The poller's samples still win where both exist. Values logged on change are held between records; missed interval records stay a gap.
 - `run_fault_checks`: starts per hour are counted per hour of data, not per hour of window, so partial data no longer hides short cycling. Equipment can be named loosely (`AHU1`, `ahu-01`), here and in `infer_sequence`.

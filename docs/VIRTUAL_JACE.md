@@ -46,7 +46,7 @@ Then copy `niagara_mcp/configs/config.vjace.yaml` to `config.yaml` and change th
 
 The vendor names, models and firmware strings are there to exercise the vendor bolt-ons. They are chosen from what this repo documents, not recorded from devices, and the point lists are invented.
 
-The station polls the controllers over real BACnet messages and exports 128 points, 63 histories, 3 schedules and a Loop object. It is also a BACnet router and a BBMD, so `network_scan` reaches the trunks. The trunks are in memory: there is no RS-485 timing, token passing or baud rate.
+The station polls the controllers over real BACnet messages and exports 128 points, 101 histories, 3 schedules, a Holidays calendar and a Loop object. It is also a BACnet router and a BBMD, so `network_scan` reaches the trunks. The trunks are in memory: there is no RS-485 timing, token passing or baud rate.
 
 ### Writes
 
@@ -58,7 +58,7 @@ The station polls the controllers over real BACnet messages and exports 128 poin
 
 This is the known answer to compare with `infer_sequence` and commissioning tests.
 
-- **Occupancy:** office Mon-Fri 07:00-18:00, closed December 25. Gym Mon-Fri 08:00-21:00.
+- **Occupancy:** office Mon-Fri 07:00-18:00, closed December 25. Gym Mon-Fri 08:00-21:00, closed on the dates in the Holidays calendar.
 - **AHU1:** runs when occupied, or as a night cycle when a zone drops below 16 °C until all are above 18 °C. Supply air setpoint resets from 16 °C at 0 °C outside to 13 °C at 18 °C. Heating valve, then economizer (below 18 °C outside), then chilled water. Minimum outside air 20% occupied, 0% unoccupied. Chilled water locked out below 12 °C outside. Mixed air low limit starts at 9 °C. A separate duct high limit closes the heating valve between 35 and 38 °C. Freezestat trips below 2 °C mixed air for 60 s and latches. Fan speed holds 250 Pa.
 - **VAV boxes:** occupied heating setpoint 21.5 °C, cooling 1 °C above. Unoccupied 17 °C and 28 °C. Airflow 60 to 300 L/s, up to 130 L/s in reheat.
 - **Hot water:** the station enables the plant below 16 °C outside and disables it above 18 °C. Supply setpoint resets from 80 °C at -20 °C to 55 °C at 10 °C. The lag boiler starts when supply is more than 4 °C low for 5 minutes, or when the lead locks out. The station's own loop drives pump speed to hold 60 kPa.
@@ -81,4 +81,4 @@ Check these on a real station before relying on them:
 
 ## Test
 
-`python tests/e2e_vjace.py` runs the bench, the poller and the MCP server together (39 checks, about a minute). Some checks read the field controllers directly to prove a write arrived.
+`python tests/e2e_vjace.py` runs the bench, the poller and the MCP server together (59 checks, about two minutes). Some checks read the field controllers directly to prove a write arrived.

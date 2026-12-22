@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import datetime as _dt
 import logging
 import math
@@ -329,6 +330,16 @@ def _date_wire(text: str):
     return Date((255 if y == "*" else int(y) - 1900, int(m), int(d), 255))
 
 
+def _calendar_entry_json(ce: Any) -> dict:
+    """A CalendarEntry (a date, a date range or a week-and-day pattern) in plain form."""
+    if getattr(ce, "date", None) is not None:
+        return {"kind": "date", "date": _date_text(ce.date)}
+    if getattr(ce, "dateRange", None) is not None:
+        return {"kind": "date_range", "start": _date_text(ce.dateRange.startDate), "end": _date_text(ce.dateRange.endDate)}
+    wnd = getattr(ce, "weeknday", None)
+    return {"kind": "weekday_pattern", "pattern": str(tuple(wnd)) if wnd is not None else "?"}
+
+
 def _special_event_json(ev: Any) -> dict:
     """One exception-schedule entry (SpecialEvent) -> plain form (see schedules.py)."""
     out: dict[str, Any] = {"priority": int(ev.eventPriority)}
@@ -336,13 +347,7 @@ def _special_event_json(ev: Any) -> dict:
     ce = getattr(period, "calendarEntry", None)
     ref = getattr(period, "calendarReference", None)
     if ce is not None:
-        if getattr(ce, "date", None) is not None:
-            out.update(kind="date", date=_date_text(ce.date))
-        elif getattr(ce, "dateRange", None) is not None:
-            out.update(kind="date_range", start=_date_text(ce.dateRange.startDate), end=_date_text(ce.dateRange.endDate))
-        else:
-            wnd = getattr(ce, "weeknday", None)
-            out.update(kind="weekday_pattern", pattern=str(tuple(wnd)) if wnd is not None else "?")
+        out.update(_calendar_entry_json(ce))
     elif ref is not None:
         out.update(kind="calendar", calendar=f"{ref[0]}:{int(ref[1])}")
     else:
@@ -654,6 +659,15 @@ class BacnetClient:
                 else clean_text(raw)
         return out
 
+    def at(self, address: str) -> "BacnetClient":
+        """The same BACnet connection, talking to another device (e.g. '2001:5', MAC 5 behind the station)."""
+        from bacpypes3.pdu import Address
+
+        other = copy.copy(self)
+        other.jace_address, other._addr = str(address), Address(str(address))
+        other.device_instance, other._rpm_off_until = None, 0.0
+        return other
+
     async def object_list_all(self) -> list[tuple[str, int]]:
         """Every object in the JACE export table as (type, instance)."""
         if self.device_instance is None:
@@ -958,6 +972,19 @@ class BacnetClient:
                         continue
                 out[key] = refs
         out["weekly"] = await self.read_weekly(instance)
+        return out
+
+    async def read_calendar(self, instance: int) -> dict:
+        """A Calendar object: its name, its dates and whether today is one of them."""
+        oid, tag = self._oid("calendar", instance), f"calendar:{instance}"
+        out: dict[str, Any] = {"instance": instance, "name": str(await self._read_prop(oid, "object-name", f"read the name of {tag}"))}
+        out["dates"] = [_calendar_entry_json(ce) for ce in await self._read_prop(oid, "date-list", f"read the dates of {tag}") or []]
+        try:
+            out["active"] = bool(int(await self._read_prop(oid, "present-value", f"read {tag}")))
+        except BacnetError as exc:
+            if exc.kind == "timeout":
+                raise
+            out["active"] = None
         return out
 
     async def write_weekly_day(self, instance: int, day: int, entries: list[dict]) -> None:

@@ -26,7 +26,10 @@ UNITS = {"degreesCelsius": "degrees-celsius", "percent": "percent", "pascals": "
 def build(faults=(), offset: float = 0.0, days: float = 2.0, lost=(), end: float = END):
     """(conn, cfg, station). lost: controllers whose points are all in fault at the end."""
     cfg = load_config(ROOT / "niagara_mcp" / "configs" / "config.vjace.yaml")
-    conn = db.connect(Path(tempfile.mkdtemp(prefix="niagara_bench_")) / "t.db")
+    home = Path(tempfile.mkdtemp(prefix="niagara_bench_"))
+    cfg.data["paths"].update(db=str(home / "t.db"), reports=str(home / "reports"), audit_log=str(home / "audit.log"),
+                             logs=str(home / "logs"), exports=str(home / "exports"))
+    conn = db.connect(cfg.db_path)
     db.init(conn, cfg)
     st = Station(Plant(TZ, offset), name="Bench", tz_name="America/Winnipeg")
     st.plant.faults |= set(faults)
