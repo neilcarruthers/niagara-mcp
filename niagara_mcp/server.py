@@ -30,8 +30,10 @@ from mcp.types import ToolAnnotations
 from . import db
 from . import fieldtools
 from . import fox
+from . import health
 from . import overrides
 from . import quality
+from . import rootcause
 from . import schedules as sched
 from . import tagger
 from . import trendlog
@@ -92,9 +94,9 @@ mcp = MCPServer(
         "between them and says which it used. "
         "Overrides are two steps: propose_override shows a preview and returns a token, and nothing is "
         "written until the user has seen that preview and agreed; only then call confirm_override. "
-        "Never call confirm_override in the same turn as propose_override. Overrides do not expire: "
-        "they stay until release_override is called, so remind the user of any still active "
-        "(list_active_overrides). If a tool reports that the poller is not running, say so plainly; "
+        "Never call confirm_override in the same turn as propose_override. An override stays until "
+        "release_override is called, unless it was given a time limit (release_after_min), in which case the poller "
+        "releases it; suggest a limit for tests, and remind the user of any still active (list_active_overrides). If a tool reports that the poller is not running, say so plainly; "
         "do not retry writes. Schedule changes follow the same two steps (propose_schedule_change, then "
         "confirm_schedule_change after the user agrees), and so do active commissioning tests."
     ),
@@ -528,6 +530,9 @@ def get_station_health() -> dict:
             out[key] = item
         if "heap_used_mb" in raw and raw.get("heap_max_mb"):
             out["heap_used_pct"] = round(100.0 * raw["heap_used_mb"] / raw["heap_max_mb"], 1)
+        warnings = health.assess(conn, CFG)
+        if warnings:
+            out["warnings"] = [{k: w[k] for k in ("level", "what", "message")} for w in warnings]
         if db.export_warning(conn):
             out["export_warning"] = db.export_warning(conn)
         if missing:
@@ -811,14 +816,21 @@ async def refresh_points() -> dict:
 
 # ========================================================= override tools
 @_tool(LOCAL_WRITE)
-async def propose_override(point: str, value: float | bool | str, reason: str) -> dict:
+async def propose_override(point: str, value: float | bool | str, reason: str,
+                           release_after_min: float | None = None) -> dict:
     """Step 1 of 2: check an override and preview it. Nothing is written.
 
     Checks the allowlist and limits, reads the current value and priority array live, and
     returns a preview with a one-time token that expires in 2 minutes. Show the preview to
     the user. Only after they agree, call confirm_override with the token.
     value is a number, or on/off for binary points. reason is recorded in the audit log.
+    release_after_min: the poller releases the override by itself after this many minutes (1 to 10080).
+    0 = it stays until released. Left out, the site's default applies (writes.release_after_min in config.yaml).
     """
+    limit = CFG["writes"].get("release_after_min") if release_after_min is None else release_after_min
+    if limit and not 1 <= float(limit) <= 10080:
+        raise ToolError("release_after_min must be 1 to 10080 minutes (a week), or 0 for no limit.")
+    release_s = float(limit) * 60.0 if limit else None
     with closing(_conn()) as conn:
         p = _point(conn, point)
         try:
@@ -858,7 +870,12 @@ async def propose_override(point: str, value: float | bool | str, reason: str) -
             f"will NOT take control until priority {active} is released.")
     if len(pa) >= prio and pa[prio - 1] is not None:
         warnings.append(f"Priority {prio} already holds {overrides.display_value(p, pa[prio - 1])}; this replaces it.")
-    warnings.append("Overrides do not expire. It stays until release_override is called.")
+    if release_s:
+        preview["released_after"] = _duration(release_s)
+        warnings.append(f"The poller releases this override {_duration(release_s)} after it is written. The poller has to be "
+                        "running then; if it is not, the release happens when it is started again.")
+    else:
+        warnings.append("Overrides do not expire. It stays until release_override is called.")
     with closing(_conn()) as conn:
         _info, act = _vendor_ctx(conn)
     for prof, line, _ in act:
@@ -877,9 +894,9 @@ async def propose_override(point: str, value: float | bool | str, reason: str) -
     with closing(_conn()) as conn:
         conn.execute("DELETE FROM pending_overrides WHERE expires_ts < ?", (db.now(),))
         conn.execute(
-            "INSERT INTO pending_overrides(token, point_id, value, reason, created_ts, expires_ts, preview) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (token, p["id"], val, reason.strip(), db.now(), db.now() + ttl, db.jd(preview)))
+            "INSERT INTO pending_overrides(token, point_id, value, reason, created_ts, expires_ts, preview, release_after_s) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (token, p["id"], val, reason.strip(), db.now(), db.now() + ttl, db.jd(preview), release_s))
         _audit(conn, "override_proposed", obj=p["name"], old_value=snap.get("value"), new_value=val,
                priority=prio, reason=reason.strip(), result="awaiting confirmation")
     return {"status": "PREVIEW ONLY - nothing has been written", "preview": preview, "warnings": warnings,
@@ -916,7 +933,8 @@ async def confirm_override(token: str) -> dict:
                         (db.now(), row["token"])).rowcount != 1:
             raise ToolError("That token was already used.")
     prio = CFG.write_priority
-    result = await _command("override", p["id"], val, prio, row["reason"])
+    result = await _command("override", p["id"], val, prio, row["reason"],
+                            payload={"release_after_s": row["release_after_s"]} if row["release_after_s"] else None)
     unit = tagger.unit_symbol(p["units"])
     out: dict[str, Any] = {
         "status": "WRITTEN and read back",
@@ -928,7 +946,8 @@ async def confirm_override(token: str) -> dict:
         "units": unit or None,
         "in_control": bool(result.get("in_control")),
         "reason": row["reason"],
-        "reminder": "This override stays until release_override is called.",
+        "reminder": (f"The poller releases this override in {_duration(row['release_after_s'])}." if row["release_after_s"]
+                     else "This override stays until release_override is called."),
     }
     if overrides.state_name(p, result.get("new_value")):
         out["state_now"] = overrides.state_name(p, result.get("new_value"))
@@ -976,7 +995,8 @@ def list_active_overrides() -> dict:
             "ORDER BY o.set_ts").fetchall()
         items = [{"point": r["name"], "value": overrides.display_value(r, r["value"]),
                   "units": tagger.unit_symbol(r["units"]) or None, "priority": r["priority"],
-                  "since": _iso(r["set_ts"]), "reason": r["reason"]} for r in rows]
+                  "since": _iso(r["set_ts"]), "reason": r["reason"],
+                  "released_automatically_at": _iso(r["release_ts"])} for r in rows]
         return {"count": len(items), "overrides": items,
                 "note": "Tracks overrides written through this server only. Use get_priority_array to see everything on a point."}
 
@@ -1545,6 +1565,8 @@ def list_alarms(active_only: bool = True, since: str = "-24h", point: str = "", 
     or an ISO date), with when it started, when it cleared and how long it lasted.
     Filter by point name or equip id. 'fault' means the controller reports the point unreliable
     (failed sensor, out of range); 'in-alarm' means its alarm condition (limit, off-normal) is active.
+    With active_only and no filter, `groups` puts the alarms together by likely cause (a lost controller, a pump that
+    does not run); start from those. "Likely" is reasoning, not proof.
     """
     if not CFG["alarms"].get("enabled", True):
         raise ToolError("Alarm tracking is turned off for this station (alarms.enabled in config.yaml).")
@@ -1567,8 +1589,9 @@ def list_alarms(active_only: bool = True, since: str = "-24h", point: str = "", 
             args.append(equip)
         sql += " ORDER BY (a.end_ts IS NOT NULL), a.start_ts LIMIT ?"
         args.append(max(1, min(int(limit), 1000)))
-        rows = conn.execute(sql, args).fetchall()
-        health = _poller_health(conn)
+        rows = rootcause.merge([dict(r) for r in conn.execute(sql, args)])
+        poller = _poller_health(conn)
+        groups = rootcause.group(conn, rootcause.active_rows(conn)) if active_only and not point and not equip else []
     now = db.now()
     items = []
     for r in rows:
@@ -1587,12 +1610,16 @@ def list_alarms(active_only: bool = True, since: str = "-24h", point: str = "", 
             items[-1]["flaps"] = r["flaps"]
             items[-1]["flap_note"] = (f"Cleared and came back {r['flaps']} time(s) within "
                                       f"{int(CFG['alarms'].get('flap_window_s', 120))} s; counted as one alarm.")
-    out: dict[str, Any] = {"active_only": active_only, "count": len(items), "alarms": items}
+    out: dict[str, Any] = {"active_only": active_only, "count": len(items)}
+    if groups:
+        out["groups"] = [{"likely_cause": g["cause"], "alarms": g["alarms"], "since": _iso(g["start_ts"]),
+                          "points": g["points"][:30]} for g in groups]
+    out["alarms"] = items
     if not active_only:
         out["since"] = _iso(start)
-    if not health["running"]:
+    if not poller["running"]:
         out["warning"] = ("The poller is not running, so this is the alarm picture from its last poll at "
-                          f"{health['last_poll']}, not now.")
+                          f"{poller['last_poll']}, not now.")
     if active_only and not items:
         out["note"] = "No point reports in-alarm or fault in its status flags."
     return out
@@ -1616,7 +1643,20 @@ def _schedule_row(conn, ref: str) -> sqlite3.Row:
     return row
 
 
-def _schedule_public(row: sqlite3.Row, detail: bool) -> dict:
+def _calendars(conn: sqlite3.Connection) -> dict:
+    row = conn.execute("SELECT value FROM meta WHERE key='calendars'").fetchone()
+    return db.jl(row["value"]) if row else {}
+
+
+def _calendar_public(c: dict) -> dict:
+    out = {"calendar": c.get("name"), "object": f"calendar:{c.get('instance')}",
+           "dates": [sched.describe_when(d) for d in c.get("dates") or []], "today_is_in_it": c.get("active")}
+    if c.get("error"):
+        out["error"] = c["error"]
+    return out
+
+
+def _schedule_public(row: sqlite3.Row, detail: bool, calendars: dict | None = None) -> dict:
     weekly = db.jl(row["weekly"], [])
     pv, default = db.jl(row["present_value"], None), db.jl(row["schedule_default"], None)
     out: dict[str, Any] = {
@@ -1639,6 +1679,11 @@ def _schedule_public(row: sqlite3.Row, detail: bool) -> dict:
                               "program": sched.describe_day(e.get("periods") or []),
                               "editable_here": e.get("kind") in ("date", "date_range")}
                              for i, e in enumerate(exc_list)]
+        for item, e in zip(out["exceptions"], exc_list, strict=True):
+            cal = (calendars or {}).get(str(e.get("calendar") or "").partition(":")[2]) if e.get("kind") == "calendar" else None
+            if cal:
+                item["when"] = f"the dates in the calendar {cal['name']}"
+                item["calendar"] = _calendar_public(cal)
     if detail:
         out["weekly"] = sched.pretty_week(weekly)
         out["weekly_raw"] = weekly
@@ -1652,8 +1697,11 @@ def list_schedules() -> dict:
     """BACnet Schedule objects on the station: name, present value and whether Claude may edit each."""
     with closing(_conn()) as conn:
         rows = conn.execute("SELECT * FROM schedules WHERE present=1 ORDER BY name").fetchall()
+        cals = _calendars(conn)
     items = [_schedule_public(r, detail=False) for r in rows]
     out: dict[str, Any] = {"count": len(items), "schedules": items}
+    if cals:
+        out["calendars"] = [_calendar_public(c) for c in cals.values()]
     if not items:
         out["note"] = ("No Schedule objects were found in the BACnet export table. In Workbench, export the station's "
                        "BooleanSchedule / NumericSchedule components as BACnet Schedule objects to see them here.")
@@ -1672,7 +1720,9 @@ async def get_schedule(schedule: str, live: bool = False) -> dict:
         await _command("read_schedule", payload={"schedule_id": row["id"]})
         with closing(_conn()) as conn:
             row = conn.execute("SELECT * FROM schedules WHERE id=?", (row["id"],)).fetchone()
-    return _schedule_public(row, detail=True)
+    with closing(_conn()) as conn:
+        cals = _calendars(conn)
+    return _schedule_public(row, detail=True, calendars=cals)
 
 
 @_tool(LOCAL_WRITE)
@@ -1877,7 +1927,10 @@ def run_fault_checks(since: str = "-24h", end: str = "now", equip: str = "") -> 
     """Run the fault-detection rules over stored history and say what looks wrong.
 
     Rules: heating and cooling valves open together, a fan or pump whose status does not follow its
-    command, short cycling, a sensor stuck at one value, and readings outside physical limits.
+    command, short cycling, a sensor stuck at one value, readings outside physical limits, a coil that
+    heats or cools with its valve shut (leaking valve), mixed air that does not fit the outside air damper
+    (stuck damper or wrong sensor), supply air or plant water far off setpoint with the valve wide open or
+    the plant running, and VAV airflow off its setpoint (stuck damper).
     Each finding names the equipment and points, how long it lasted and the evidence. Thresholds are
     under fdd in config.yaml. These are leads for a technician to confirm, not diagnoses; they rely
     on the point tags, so untagged points are not checked (see tag_coverage).
@@ -1900,6 +1953,28 @@ def run_fault_checks(since: str = "-24h", end: str = "now", equip: str = "") -> 
         result.setdefault("notes", []).append(
             f"Tagging is {cov['resolved_pct']}% resolved, so some points may not have been checked.")
     return result
+
+
+@_tool(READ)
+def comfort_report(since: str = "-7d", end: str = "now", equip: str = "") -> dict:
+    """Were the zones comfortable while people were in, and how much did the equipment run?
+
+    Per zone: the share of occupied time within tolerance of setpoint (comfort.tolerance_c in config.yaml), hours too
+    cold and too hot, and the worst of each. Per fan, pump, boiler and compressor: run hours, starts, and hours run
+    outside occupied time. Occupied time is the zone's own occupancy point, else the occupied hours in config.yaml.
+    equip limits it to one unit.
+    """
+    from . import comfort
+
+    start_ts = _parse_time(since, db.now() - 7 * 86400)
+    end_ts = _parse_time(end, db.now())
+    if end_ts <= start_ts:
+        raise ToolError("end must be after since.")
+    if end_ts - start_ts > 120 * 86400:
+        raise ToolError("Use a window of 120 days or less.")
+    with closing(_conn()) as conn:
+        out = comfort.report(conn, STATIONS[CFG.station], start_ts, end_ts, _tz(), equip or None)
+    return {"window": {"from": _iso(start_ts), "to": _iso(end_ts)}, **out}
 
 
 # ============================================================ commissioning
@@ -2768,6 +2843,73 @@ async def check_clock() -> dict:
 
 
 @_tool(READ)
+async def read_controller(address: str, compare: bool = True, max_points: int = 300) -> dict:
+    """Read a field controller directly, past the station: its identity, points, live values and priority arrays.
+
+    address: network:MAC for a controller on a trunk behind the station ('2001:5'), or an IP address with an optional port.
+    network_scan lists them. compare=true sets each value beside the station's point of the same name, which shows what
+    the station cannot: an override made at the controller, or a value the station no longer gets. Nothing is written or
+    stored. It adds traffic to the trunk, so use it on one controller at a time, not to sweep a site.
+    """
+    addr = (address or "").strip()
+    if not re.fullmatch(r"(\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?|\d{1,5}:\d{1,3}|\d{1,5}:\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?)", addr):
+        raise ToolError("address: network:MAC (2001:5) or an IP (10.0.0.40 or 10.0.0.40:47809). network_scan lists them.")
+    data = await _command("read_device", payload={"address": addr, "max_points": max_points}, timeout=120,
+                          pending_msg="The controller is still being read. Try again with a smaller max_points.")
+    rows, matched, differ, in_hand = [], 0, [], []
+    with closing(_conn()) as conn:
+        station: dict[str, list] = {}
+        for r in conn.execute("SELECT p.*, c.value, c.ts, c.status_flags FROM points p LEFT JOIN current c ON c.point_id=p.id "
+                              "WHERE p.present=1"):
+            station.setdefault(r["name"].lower(), []).append(r)
+            m = tagger.NIAGARA_SLOT_RE.match(r["name"])
+            if m:
+                dev = str(data["device"].get("name") or "").lower()
+                if m.group(1).lower() == dev:
+                    station.setdefault(m.group(2).lower(), []).append(r)
+    for p in data["points"]:
+        shown = {**p, "extra": db.jd(p["extra"])}
+        item: dict[str, Any] = {"point": p["name"], "object": db.short_id(p["object_type"], p["instance"]),
+                                "value": overrides.display_value(shown, p["value"]), "units": tagger.unit_symbol(p["units"]) or None}
+        if p["status_flags"]:
+            item["status_flags"] = p["status_flags"]
+        slots = p.get("slots") or {}
+        if slots:
+            item["priority_array"] = {k: overrides.display_value(shown, v) for k, v in slots.items()}
+        hand = [int(k) for k in slots if int(k) <= 8]
+        if hand:
+            in_hand.append({"point": p["name"], "priority": min(hand), "value": item["priority_array"][str(min(hand))]})
+        twins = station.get(p["name"].lower()) or []
+        if compare and len(twins) == 1:
+            t = twins[0]
+            matched += 1
+            item["station_value"] = overrides.display_value(t, t["value"])
+            a, b = p["value"], t["value"]
+            tol = max(0.5, 0.02 * abs(a or 0)) if p["object_type"].startswith("analog") else 0
+            if a is not None and b is not None and abs(a - b) > tol:
+                differ.append({"point": p["name"], "controller": item["value"], "station": item["station_value"],
+                               "station_value_age_s": round(db.now() - t["ts"]) if t["ts"] else None})
+            elif "fault" in (t["status_flags"] or ""):
+                differ.append({"point": p["name"], "controller": item["value"], "station": "in fault"})
+        rows.append(item)
+    out: dict[str, Any] = {"address": addr, "device": data["device"], "points_on_controller": data["objects"], "points": rows}
+    if len(rows) < data["objects"]:
+        out["note"] = f"Showing {len(rows)} of {data['objects']} points (max_points)."
+    if in_hand:
+        out["in_hand_at_the_controller"] = in_hand
+        out["in_hand_note"] = ("Priority 8 or higher is held at the controller itself. That can be this station's own override, "
+                               "or someone's at the controller or in the vendor's tool, which the station does not show.")
+    if compare:
+        out["compared"] = {"matched_by_name": matched, "differ": differ}
+        if not matched:
+            out["compared"]["note"] = ("No station point has the same name as a point here, so nothing could be compared. "
+                                       "Station names often differ from the controller's.")
+        elif differ:
+            out["compared"]["note"] = "Station values are from its last poll, so a fast-moving value can differ for a minute."
+    return out
+
+
+@_tool(READ)
 def alarm_audit(since: str = "-7d") -> dict:
     """Alarm tuning help: the points that make most of the alarms, alarms that cleared within a minute
     (chatter), alarms still open and for how long, and alarms per day.
@@ -2777,7 +2919,7 @@ def alarm_audit(since: str = "-7d") -> dict:
         rows = [dict(r) for r in conn.execute(
             "SELECT a.*, p.name FROM alarms a JOIN points p ON p.id=a.point_id WHERE a.start_ts >= ? OR a.end_ts IS NULL",
             (start,))]
-    out = fieldtools.alarm_audit(rows, start, db.now())
+    out = fieldtools.alarm_audit(rootcause.merge(rows), start, db.now())
     out["since"] = _iso(start)
     return out
 

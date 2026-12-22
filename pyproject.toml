@@ -56,6 +56,7 @@ niagara-mcp-setup = "niagara_mcp.niagara_setup:main"
 niagara-mcp-sim = "niagara_mcp.sim_jace:main"
 niagara-mcp-vjace = "niagara_mcp.vjace.app:main"
 niagara-mcp-report = "niagara_mcp.report:main"
+niagara-mcp-notify = "niagara_mcp.notify:main"
 niagara-mcp-bacnet = "niagara_mcp.bacnet_client:main"
 niagara-mcp-s223 = "niagara_mcp.s223:main"
 

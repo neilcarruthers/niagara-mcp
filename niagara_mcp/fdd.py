@@ -36,7 +36,9 @@ DEFAULTS: dict[str, Any] = {
     "stale_min": 60,
 }
 
-RULES = ("simultaneous_heating_cooling", "command_status_mismatch", "short_cycling", "flatline_sensor", "out_of_range")
+RULES = ("simultaneous_heating_cooling", "command_status_mismatch", "short_cycling", "flatline_sensor", "out_of_range",
+         "leaking_valve", "mixed_air_mismatch", "off_setpoint", "airflow_off_setpoint")
+UNIT_RULES = RULES[5:]  # rules that compare several points of one unit (fddrules.py)
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 SETTLE_S = 120.0  # grace after a command change before a status mismatch counts
 PCT_TOLERANCE = 0.01
@@ -452,7 +454,16 @@ CHECKS = {
     "short_cycling": check_short_cycling,
     "flatline_sensor": check_flatline_sensor,
     "out_of_range": check_out_of_range,
+    # rules that compare several points of one unit live in fddrules.py
+    **{name: (lambda ctx, points, name=name: _unit_rule(name, ctx, points))
+       for name in ("leaking_valve", "mixed_air_mismatch", "off_setpoint", "airflow_off_setpoint")},
 }
+
+
+def _unit_rule(name: str, ctx: Context, points: list[dict]) -> tuple[list[dict], int]:
+    from . import fddrules  # it finds points with seqinfer, which itself builds on this module
+
+    return fddrules.CHECKS[name](ctx, points)
 
 
 # -------------------------------------------------------------------- API
@@ -478,6 +489,14 @@ def run(conn: sqlite3.Connection, settings: dict, start_ts: float, end_ts: float
         found, checked = fn(ctx, points)
         findings += found
         result["checked"][name] = checked
+    # a stuck sensor makes every rule that compares it with something else fire: keep the finding about the sensor
+    stuck = {f["points"][0] for f in findings if f["rule"] == "flatline_sensor"}
+    resting = [f for f in findings if f["rule"] in UNIT_RULES and stuck & set(f["points"])]
+    if resting:
+        findings = [f for f in findings if f not in resting]
+        names = sorted({p for f in resting for p in f["points"]} & stuck)
+        notes.append(f"{len(resting)} finding{'s' if len(resting) != 1 else ''} that compare{'s' if len(resting) == 1 else ''} "
+                     f"other points with {', '.join(names)} left out, because that sensor looks stuck. Fix it, then run this again.")
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f["severity"], 9), -f["duration_min"], f["rule"], f["points"]))
     result["findings"] = findings
     if ctx.no_data:

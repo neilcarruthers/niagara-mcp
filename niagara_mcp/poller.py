@@ -33,7 +33,7 @@ log = logging.getLogger("niagara_mcp.poller")
 # A command older than this is never executed. It stops an override that was
 # confirmed while the poller was down from landing minutes or hours later.
 COMMAND_MAX_AGE_S = 30.0
-SLOW_COMMANDS = ("pa_sweep", "network_scan")  # run beside the queue, taking the BACnet lock per batch
+SLOW_COMMANDS = ("pa_sweep", "network_scan", "read_device")  # run beside the queue, taking the BACnet lock per batch
 
 
 def _meta_hash(m: ObjectMeta) -> str:
@@ -55,6 +55,7 @@ class Poller:
         self._discover_now = asyncio.Event()
         self._sync_now = asyncio.Event()
         self._log_count: dict[int, int] = {}  # records per request that each history accepts
+        self._release_retry: dict[int, float] = {}  # the override (its command id) -> when to try its release again
         self.alarms_on = bool(self.cfg["alarms"].get("enabled", True))
         self.flap_window_s = float(self.cfg["alarms"].get("flap_window_s") or 120)
         # (point_id, kind) -> alarms.id of each alarm still open
@@ -94,6 +95,7 @@ class Poller:
                           (db.jd({"only_device": only_device, "objects": len(everything)}),))
         log_instances = [i for t, i in everything if t == "trend-log"]
         schedule_instances = [i for t, i in everything if t == "schedule"]
+        calendar_instances = [i for t, i in everything if t == "calendar"]
         metas: list[ObjectMeta] = []
         for chunk in db.chunks(objects, int(self.cfg["poller"]["rpm_batch"])):
             async with self.io_lock:
@@ -174,6 +176,7 @@ class Poller:
         if self.cfg["schedules"].get("enabled", True):
             try:
                 summary["schedules"] = await self._discover_schedules(schedule_instances)
+                await self._discover_calendars(calendar_instances)
             except BacnetError as exc:
                 if exc.kind == "timeout":
                     raise
@@ -249,6 +252,20 @@ class Poller:
         else:
             self.conn.execute("UPDATE schedules SET present=0")
         return {"schedules": found, "errors": errors}
+
+    async def _discover_calendars(self, instances: list[int]) -> None:
+        """Calendar objects: the dates that schedule exceptions refer to."""
+        found = {}
+        for inst in instances:
+            try:
+                async with self.io_lock:
+                    found[str(inst)] = await self.client.read_calendar(inst)
+            except BacnetError as exc:
+                if exc.kind == "timeout":
+                    raise
+                found[str(inst)] = {"instance": inst, "name": f"calendar:{inst}", "error": exc.message}
+        self.conn.execute("INSERT INTO meta(key, value) VALUES ('calendars', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                          (db.jd(found),))
 
     async def _schedule_command(self, cmd) -> dict:
         payload = db.jl(cmd["payload"])
@@ -809,6 +826,36 @@ class Poller:
         self.conn.commit()
         return {"loops": len(loops), "points_with_limits": len(limits), "points_checked": len(objs), "ts": ts}
 
+    async def _read_device(self, opts: dict) -> dict:
+        """Read one controller directly, at its own address: identity, points, values and priority arrays. Nothing is stored."""
+        dev = self.client.at(str(opts["address"]))
+        limit = max(1, min(int(opts.get("max_points") or 300), 1000))
+        size = max(1, min(int(self.cfg["poller"]["rpm_batch"]), 8))   # field controllers have small replies
+        try:
+            async with self.io_lock:
+                info = await dev.read_device_info()
+                everything = await dev.object_list()
+            objects = everything[:limit]
+            points = []
+            for chunk in db.chunks(objects, size):
+                async with self.io_lock:   # let polling and writes in between batches
+                    metas = await dev.read_meta(chunk)
+                    values = {(r.object_type, r.instance): r for r in await dev.read_present_values(chunk)}
+                    states = await dev.read_command_states([(m.object_type, m.instance) for m in metas if m.commandable])
+                for m in metas:
+                    r = values.get((m.object_type, m.instance))
+                    pa = (states.get((m.object_type, m.instance)) or {}).get("priority_array") if m.commandable else None
+                    points.append({"name": m.name, "object_type": m.object_type, "instance": m.instance, "description": m.description,
+                                   "units": m.units, "commandable": m.commandable, "extra": m.extra,
+                                   "value": r.value if r else None, "status_flags": r.status_flags if r else "",
+                                   "slots": {str(i + 1): v for i, v in enumerate(pa or []) if v is not None} if m.commandable else None})
+        except BacnetError as exc:
+            # the wording of these errors is about the station; this is not the station, and its trouble is not the station's
+            kind = "device_timeout" if exc.kind == "timeout" else exc.kind
+            raise BacnetError(kind, exc.message.replace("the JACE", f"the controller at {opts['address']}")
+                              .replace("The JACE", f"The controller at {opts['address']}")) from None
+        return {"device": info, "objects": len(everything), "points": points, "ts": db.now()}
+
     async def _network_scan(self, opts: dict) -> dict:
         """Who-Is across the network; remember every device that answers and which went quiet."""
         timeout = max(2.0, min(float(opts.get("timeout_s") or 5), 30.0))
@@ -856,6 +903,8 @@ class Poller:
             return await self._pa_sweep()  # takes the BACnet lock per batch
         if kind == "network_scan":
             return await self._network_scan(db.jl(cmd["payload"]) or {})
+        if kind == "read_device":
+            return await self._read_device(db.jl(cmd["payload"]) or {})
         if kind == "control_meta":
             return await self._control_meta(db.jl(cmd["payload"]) or {})
         if kind == "device_clock":
@@ -897,6 +946,17 @@ class Poller:
                     "The export table changed; run refresh_points and try again.",
                 )
             before = await self._snapshot(point)
+            timed = db.jl(cmd["payload"]) if cmd["payload"] else {}
+            if kind == "release" and "auto_value" in timed:
+                held = before["priority_array"][prio - 1] if before["priority_array"] else None
+                if not overrides.values_match(t, held, timed["auto_value"]):
+                    # someone else has written this level since: what is there now is theirs, not ours to clear
+                    with db.transaction(self.conn):
+                        self.conn.execute("DELETE FROM active_overrides WHERE point_id=?", (point["id"],))
+                        db.audit(self.conn, "release", actor="poller", obj=point["name"], old_value=held, priority=prio,
+                                 reason=cmd["reason"], result="skipped: the level no longer holds this server's value",
+                                 detail={"command_id": cmd["id"], "ours": timed["auto_value"]}, log_path=self.cfg.audit_log_path)
+                    return {"written": False, "skipped": True, "slot_value": held}
             # record the attempt first, so a crash mid-write still leaves a trace
             db.audit(self.conn, f"{kind}_sending", actor="poller", obj=point["name"], old_value=before["value"],
                      new_value=value, priority=prio, reason=cmd["reason"], result="sending",
@@ -931,9 +991,10 @@ class Poller:
         with db.transaction(self.conn):
             if kind == "override" and slot_ok:
                 self.conn.execute(
-                    "INSERT OR REPLACE INTO active_overrides(point_id, value, priority, reason, set_ts, command_id) "
-                    "VALUES (?,?,?,?,?,?)",
-                    (point["id"], value, prio, cmd["reason"], db.now(), cmd["id"]),
+                    "INSERT OR REPLACE INTO active_overrides(point_id, value, priority, reason, set_ts, command_id, release_ts) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (point["id"], value, prio, cmd["reason"], db.now(), cmd["id"],
+                     db.now() + float(timed["release_after_s"]) if timed.get("release_after_s") else None),
                 )
             if kind == "release" and slot_ok:
                 self.conn.execute("DELETE FROM active_overrides WHERE point_id=?", (point["id"],))
@@ -959,7 +1020,21 @@ class Poller:
             )
         return result
 
+    def _queue_due_releases(self) -> None:
+        """Overrides whose time is up. A release that fails is tried again every five minutes until it works."""
+        now = db.now()
+        for o in self.conn.execute("SELECT * FROM active_overrides WHERE release_ts IS NOT NULL AND release_ts<=?", (now,)).fetchall():
+            if now < self._release_retry.get(o["command_id"], 0.0):
+                continue
+            if self.conn.execute("SELECT 1 FROM commands WHERE point_id=? AND kind IN ('override','release') AND "
+                                 "status IN ('pending','running')", (o["point_id"],)).fetchone():
+                continue
+            self._release_retry[o["command_id"]] = now + 300.0
+            db.enqueue_command(self.conn, "release", o["point_id"], None, o["priority"], "time limit reached",
+                               {"auto_value": o["value"]})
+
     async def run_commands(self) -> int:
+        self._queue_due_releases()
         rows = self.conn.execute("SELECT * FROM commands WHERE status='pending' ORDER BY id").fetchall()
         done = 0
         for cmd in rows:
@@ -1160,6 +1235,19 @@ class Poller:
                 log.exception("History loop error")
             wait = 2.0 if backlog else interval
 
+    async def _notify_loop(self) -> None:
+        from . import notify
+
+        await asyncio.sleep(20.0)   # let the first poll land, so the baseline is the real picture
+        while not self._stop.is_set():
+            try:
+                did = await asyncio.to_thread(notify.tick, self.cfg)
+                if did and did != "waiting to retry":
+                    (log.warning if "could not send" in did else log.info)("Notifications: %s", did)
+            except Exception:
+                log.exception("Notification error")
+            await asyncio.sleep(30.0)
+
     async def _maintenance_loop(self) -> None:
         last_purge = 0.0
         last_sync = time.monotonic()
@@ -1223,6 +1311,8 @@ class Poller:
             ]
             if self.cfg["histories"].get("enabled"):
                 tasks.append(asyncio.create_task(self._history_loop()))
+            if (self.cfg.data.get("notify") or {}).get("enabled"):
+                tasks.append(asyncio.create_task(self._notify_loop()))
             await self._stop.wait()
             for t in tasks:
                 t.cancel()

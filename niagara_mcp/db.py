@@ -278,6 +278,8 @@ MIGRATIONS = [
     ("commands", "payload", "TEXT"),
     ("schedules", "exception_list", "TEXT"),        # JSON: exception-schedule entries (see schedules.py)
     ("alarms", "flaps", "INTEGER NOT NULL DEFAULT 0"),  # times it cleared and came back straight away
+    ("pending_overrides", "release_after_s", "REAL"),   # how long the override stays; NULL = until released
+    ("active_overrides", "release_ts", "REAL"),         # when the poller releases it; NULL = never
     ("network_devices", "firmware", "TEXT"),        # firmware-revision (vendor version rules key on it)
 ]
 

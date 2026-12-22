@@ -10,10 +10,12 @@ would on site.
 from __future__ import annotations
 
 import asyncio
+import http.server
 import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -23,7 +25,14 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["NIAGARA_MCP_HOME"] = str(ROOT)
 os.chdir(ROOT)
-os.environ["NIAGARA_MCP_CONFIG"] = str(ROOT / "niagara_mcp" / "configs" / "config.vjace.yaml")
+(ROOT / "data").mkdir(exist_ok=True)
+# the bench's config, plus notifications to a receiver this test runs
+CONFIG = ROOT / "data" / "config.e2e_vjace.yaml"
+CONFIG.write_text((ROOT / "niagara_mcp" / "configs" / "config.vjace.yaml").read_text(encoding="utf-8").replace("data/", f"{ROOT.as_posix()}/data/")
+                  .replace("audit.vjace.log", f"{ROOT.as_posix()}/audit.vjace.log").replace("logs: logs", f"logs: {ROOT.as_posix()}/logs")
+                  + "\nnotify:\n  enabled: true\n  alarm_hold_s: 5\n  min_interval_min: 0\n  webhook: {url_env: E2E_HOOK, format: json}\n",
+                  encoding="utf-8")
+os.environ["NIAGARA_MCP_CONFIG"] = str(CONFIG)
 
 from niagara_mcp import db  # noqa: E402
 from niagara_mcp.config import load_config  # noqa: E402
@@ -61,6 +70,19 @@ def stop(p) -> None:
             p.kill()
 
 
+posts: list[dict] = []
+
+
+class Hook(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        posts.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
 async def until(fn, timeout: float, step: float = 0.5):
     end = time.time() + timeout
     while True:
@@ -89,6 +111,9 @@ async def main() -> int:
     for s in ("", "-wal", "-shm"):
         Path(str(cfg.db_path) + s).unlink(missing_ok=True)
     cfg.audit_log_path.unlink(missing_ok=True)
+    hook = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Hook)
+    threading.Thread(target=hook.serve_forever, daemon=True).start()
+    os.environ["E2E_HOOK"] = f"http://127.0.0.1:{hook.server_address[1]}/"
     jace = start("vjace.py", "--fast", "10", "--season", "winter", "--backfill-days", "2")
     poller = field = None
     conn = db.connect(cfg.db_path)
@@ -167,6 +192,26 @@ async def main() -> int:
             check(await until(lambda: _slot(raw("2002:1", "analog-output,3", "priority-array"), 8, None), 15), "priority 8 is empty at the controller")
             check(await until(lambda: at("AHU1_HW_Vlv")["field"] < 40, 40), "the controller's own loop has the valve again")
 
+            print("Overrides with a time limit")
+            ok, d = await call("propose_override", point="AHU1_SAT_SP", value=18, reason="e2e timed", release_after_min=30)
+            check(ok and d["preview"].get("released_after") and "releases this override" in " ".join(d["warnings"]), "the preview says when it ends", str(d))
+            ok, d = await call("confirm_override", token=d["token"])
+            check(ok and "releases this override" in d["reminder"], "written with its limit", str(d))
+            ok, d = await call("list_active_overrides")
+            check(ok and d["overrides"][0]["released_automatically_at"], "the list shows when it ends", str(d))
+            conn.execute("UPDATE active_overrides SET release_ts=?", (time.time() - 1,))    # 30 minutes later
+            check(await until(lambda: at("AHU1_SAT_SP")["at"] is None and not q("SELECT 1 FROM active_overrides"), 20), "the poller releases it by itself")
+            check(q("SELECT reason, result FROM audit WHERE event='release' ORDER BY id DESC LIMIT 1")[0]["reason"] == "time limit reached", "and the audit log says why")
+            ok, d = await call("propose_override", point="AHU1_SAT_SP", value=18, reason="e2e timed 2", release_after_min=30)
+            ok, d = await call("confirm_override", token=d["token"])
+            bench("/api/override", {"point": "AHU1_SAT_SP", "value": 15, "priority": 8})         # someone in Workbench takes the level over
+            conn.execute("UPDATE active_overrides SET release_ts=?", (time.time() - 1,))
+            check(await until(lambda: not q("SELECT 1 FROM active_overrides"), 20) and at("AHU1_SAT_SP")["at"] == 8 and at("AHU1_SAT_SP")["v"] == 15,
+                  "a value someone else has put at that level since is left alone", str(at("AHU1_SAT_SP")))
+            bench("/api/override", {"point": "AHU1_SAT_SP", "value": None, "priority": 8})
+            ok, d = await call("propose_override", point="AHU1_SAT_SP", value=18, reason="x", release_after_min=0.1)
+            check(not ok and "1 to 10080" in str(d), "a silly limit is refused", str(d))
+
             print("Writes the station refuses")
             for p, v in (("MCP_Test_P10", 22), ("BLR1_Ena", 0)):
                 ok, d = await override(p, v)
@@ -175,11 +220,27 @@ async def main() -> int:
             print("Someone at the controller")
             bench("/api/override", {"point": "AHU1_OA_Dmpr", "value": 77, "priority": 5, "where": "field"})
             check(await until(lambda: at("AHU1_OA_Dmpr")["v"] == 77, 15), "a hand override at the controller shows in the station's value")
+            ok, d = await call("get_priority_array", point="AHU1_OA_Dmpr")
+            check(ok and d["active_slots"] == {}, "but not in the station's priority array", str(d))
+            ok, d = await call("read_controller", address="2002:1")
+            check(ok and d["device"]["vendor"].startswith("Distech") and d["points_on_controller"] == 17 and d["compared"]["matched_by_name"] == 17,
+                  "read_controller reads the AHU controller itself and matches its points", str(d)[:900])
+            check(ok and {"point": "AHU1_OA_Dmpr", "priority": 5, "value": 77.0} in d["in_hand_at_the_controller"], "and finds the hand override", str(d.get("in_hand_at_the_controller") if ok else d))
+            ok, d = await call("read_controller", address="2001:1")
+            check(ok and len(d["points"]) == 9 and all(p["value"] is not None for p in d["points"]), "a Spyder with a 206-byte APDU reads too", str(d)[:900])
+            ok, d = await call("read_controller", address="2001:99")
+            ok2, st = await call("poller_status")
+            check(not ok and "controller at 2001:99" in str(d) and st["jace_online"], "a controller that is not there does not make the station look offline", str(d) + str(st)[:300])
             bench("/api/override", {"point": "AHU1_OA_Dmpr", "value": None, "priority": 5, "where": "field"})
 
             print("Schedules")
             ok, d = await call("get_schedule", schedule="Occ_Sched_AHU1")
             check(ok and "12-25" in json.dumps(d), "the Christmas exception is read", str(d))
+            ok, d = await call("get_schedule", schedule="Occ_Sched_Gym")
+            cal = d["exceptions"][0].get("calendar", {}) if ok else {}
+            check(cal.get("calendar") == "Holidays" and len(cal.get("dates", [])) == 5 and "12-26" in json.dumps(cal), "a calendar exception shows the calendar's dates", str(d))
+            ok, d = await call("list_schedules")
+            check(ok and len(d.get("calendars", [])) == 1, "list_schedules lists the calendar", str(d))
             occ = at("AHU1_Occ_Cmd")["field"]
             from datetime import datetime
             from zoneinfo import ZoneInfo
@@ -203,6 +264,20 @@ async def main() -> int:
             await asyncio.sleep(7)
             ok, d = await call("list_alarms")
             names = {a.get("point") or a.get("name") for a in d.get("alarms", [])} if ok else set()
+            groups = [g["likely_cause"] for g in d.get("groups", [])] if ok else []
+            check(any("VAV-1-04" in g and "lost the controller" in g for g in groups) and any("BLR1_Alm" in g for g in groups),
+                  "the alarms are grouped: a lost controller, a boiler, a sensor", str(groups))
+            check(ok and sum(a["point"] == "VAV1_04_ZNT" for a in d["alarms"]) == 1, "and each problem is listed once")
+            check(await until(lambda: any("lost the controller" in p["text"] for p in posts), 60), "the poller sends a notification", str(posts))
+            check(posts and "bench" in posts[0]["subject"], "with the site in its subject", str(posts[:1]))
+            bench("/api/fault", {"id": "JACE:cpu_high", "on": True})
+
+            async def warned():
+                ok, h = await call("get_station_health")
+                return ok and any(w["what"] == "memory" for w in h.get("warnings", []))
+            conn.execute("DELETE FROM readings WHERE point_id IN (SELECT id FROM points WHERE name LIKE 'Sys_%')")
+            check(await until(warned, 40, 2), "get_station_health warns when the station is short of memory")
+            bench("/api/fault", {"id": "JACE:cpu_high", "on": False})
             check({"BLR1_Alm", "VAV1_05_ZNT", "VAV1_04_ZNT"} <= names, "list_alarms shows the lockout, the open sensor and the lost controller", str(d))
             ok, d = await call("network_scan")
             quiet = [x["address"] for x in d.get("not_answering_now", [])] if ok else []
@@ -223,6 +298,9 @@ async def main() -> int:
             ok, d = await call("energy_summary", since="-1d")
             m = next((m for m in d["meters"] if m["name"].endswith("Active Power")), {}) if ok else {}
             check(m.get("data_coverage_pct", 0) > 95, "energy_summary covers the day", str({k: m.get(k) for k in ("total", "data_coverage_pct")}))
+
+            ok, d = await call("comfort_report", since="-2d")
+            check(ok and len(d["zones"]) >= 6 and any(r["point"] == "AHU1_SF_Sts" and r["run_hours"] > 5 for r in d["runtime"]), "comfort_report covers zones and runtime", str(d)[:900])
 
             print("Control details")
             ok, d = await call("read_control_details")
