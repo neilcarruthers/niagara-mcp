@@ -16,6 +16,7 @@ so the next one carries it. The first run only takes note of what is already wro
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import logging
 import os
@@ -47,6 +48,8 @@ DEFAULTS: dict[str, Any] = {
     "webhook": None,                # {url_env, format: teams|json}
 }
 MAX_LINES = 25
+QUIET_S = 6 * 3600.0       # a load warning that clears and returns within this is the same warning
+RELEASE_GRACE_S = 600.0   # an automatic release this late is worth a message
 
 
 class NotifyError(Exception):
@@ -164,10 +167,13 @@ def collect(conn: sqlite3.Connection, cfg, state: dict | None, now: float) -> tu
     # ---- station load
     load = {w["what"]: w for w in health.assess(conn, cfg, now)} if online else {}
     if online:
+        said = {k: v for k, v in dict(old.get("health") or {}).items() if now - v["ts"] < QUIET_S}
         for what, w in load.items():
-            if not first and (old.get("health") or {}).get(what) not in (w["level"], "critical"):
+            level = said.get(what, {}).get("level")
+            if not first and level not in (w["level"], "critical"):
                 lines.append(w["message"])
-        new["health"] = {k: w["level"] for k, w in load.items()}
+            said[what] = {"level": "critical" if level == "critical" else w["level"], "ts": now}
+        new["health"] = said
 
     # ---- overrides left in place
     every = float(n["override_reminder_h"]) * 3600
@@ -181,6 +187,11 @@ def collect(conn: sqlite3.Connection, cfg, state: dict | None, now: float) -> tu
                 lines.append(f"Override still in place: {o['name']} at {o['value']:g}, set {_when(o['set_ts'], cfg)} ({o['reason']}).")
             last = now
         keep[key] = last
+        if o["release_ts"] and now - o["release_ts"] > RELEASE_GRACE_S:
+            if not first and f"late:{key}" not in seen:
+                lines.append(f"Override past its time limit: {o['name']} at {o['value']:g} should have been released at "
+                             f"{_when(o['release_ts'], cfg)} but could not be released. Release it by hand, or look in the audit log for why.")
+            keep[f"late:{key}"] = now
     new["overrides"] = keep
     return lines[:MAX_LINES] + ([f"... and {len(lines) - MAX_LINES} more."] if len(lines) > MAX_LINES else []), new
 
@@ -234,7 +245,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 def _webhook(hook: dict, subject: str, text: str, station: str) -> None:
     url = _env(hook.get("url_env"))
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        raise NotifyError("the webhook URL is not a valid address") from None
     if parts.scheme != "https" and not (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")):
         raise NotifyError("the webhook URL must start with https://")
     if str(hook.get("format", "teams")) == "teams":
@@ -254,6 +268,10 @@ def _webhook(hook: dict, subject: str, text: str, station: str) -> None:
         raise NotifyError(f"the webhook answered HTTP {exc.code}") from None
     except urllib.error.URLError as exc:
         raise NotifyError(f"the webhook could not be reached ({exc.reason})") from None
+    except (http.client.InvalidURL, ValueError):
+        raise NotifyError("the webhook URL is not a valid address") from None
+    except http.client.HTTPException as exc:
+        raise NotifyError(f"the webhook gave no proper answer ({type(exc).__name__})") from None
 
 
 def _paragraphs(text: str, limit: int = 12000) -> list[str]:
@@ -307,21 +325,28 @@ def tick(cfg, now: float | None = None) -> str:
             return "waiting to retry"
         did = []
         site = cfg["site"]["name"]
+        # when the outage began has to outlive a message that is held back or fails, for the one that says it is over
+        began = state.get("offline_since") if state.get("offline_told") else new.get("offline_since")
         try:
             if lines:
                 if now - float(state.get("last_sent") or 0) < 60 * float(n["min_interval_min"]):
                     lines = []      # held back, state unchanged: the next message carries them
-                    new = {**state, "offline_since": new.get("offline_since")}
+                    new = {**state, "offline_since": began}
                 else:
                     problems = send(cfg, f"{site}: {lines[0][:90]}" if len(lines) == 1 else f"{site}: {len(lines)} things need a look",
                                     "\n\n".join(lines) + f"\n\nSent by niagara-mcp for station {cfg.station}.")
                     new["last_sent"] = now
+                    _save(conn, new)    # whatever happens to the report below, this has been said
                     did.append(f"sent {len(lines)} line(s)" + (f", with problems: {'; '.join(problems)}" if problems else ""))
                     db.audit(conn, "notification", actor="poller", obj=f"{len(lines)} line(s)", result="sent")
             if week:
                 from . import report
 
-                md, _path = report.run_for(cfg, 7.0)
+                try:
+                    md, _path = report.run_for(cfg, 7.0)
+                except Exception as exc:  # noqa: BLE001 - it must not stop, or repeat, the other messages
+                    log.exception("The weekly report could not be built")
+                    raise NotifyError(f"the weekly report could not be built ({exc})") from None
                 send(cfg, f"{site}: weekly building report", md)
                 new["weekly"] = week
                 did.append("sent the weekly report")
@@ -330,7 +355,7 @@ def tick(cfg, now: float | None = None) -> str:
         except NotifyError as exc:
             fails = int(state.get("failures") or 0) + 1
             kept = new if "last_sent" in new and new["last_sent"] == now else state     # the digest went, the report did not
-            new = {**kept, "offline_since": new.get("offline_since"), "failures": fails,
+            new = {**kept, "offline_since": new.get("offline_since") if kept is new else began, "failures": fails,
                    "retry_after": now + min(3600, 60 * 2 ** min(fails, 6))}
             did.append(f"could not send: {exc}")
         _save(conn, new)

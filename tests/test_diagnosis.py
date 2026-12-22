@@ -65,10 +65,23 @@ check(len(groups) == 1 and "AHU1_Freeze_Alm" in groups[0]["cause"], "a freezesta
 _, _, r, groups = look(faults=["VAV1_05:sensor_open"])
 check(len(groups) == 1 and groups[0]["kind"] == "unexplained" and groups[0]["alarms"] == 1, "one open sensor is one problem, not two alarms", str(groups))
 conn, cfg, r, groups = look(faults=["JACE:cpu_high"])
+for ago in range(0, 1800, 300):
+    conn.execute("INSERT INTO readings(point_id, ts, value) SELECT point_id, ?, value FROM current WHERE value IS NOT NULL", (bench.END - ago - 1,))
 w = {x["what"]: x["level"] for x in health.assess(conn, cfg, bench.END)}
 check(w.get("heap") == "critical" and "cpu" in w and "memory" in w, "CPU, heap and memory warnings", str(w))
 
+conn.execute("DELETE FROM readings")
+w = {x["what"] for x in health.assess(conn, cfg, bench.END)}
+check(not w & {"cpu", "heap"}, "one high sample just after the poller starts is not a CPU or heap warning", str(w))
+
 print("Lost controllers")
+for lost, kind, what in ((["VAV1_04"], "controller_lost", "a controller"), ([f"VAV1_0{i}" for i in range(2, 7)] + ["FCU1"], "network_lost", "a trunk")):
+    conn, cfg, _st = bench.build(days=0.3, lost=[*lost, "RTU2"] if kind == "network_lost" else lost)
+    # trouble that was there for a month: a sensor on the VAV, or a whole other controller
+    conn.execute("UPDATE alarms SET start_ts=start_ts-30*86400 WHERE point_id IN (SELECT id FROM points WHERE name=? OR name LIKE ?)",
+                 ("VAV1_04_ZNT" if kind == "controller_lost" else "", "RTU2%"))
+    groups = rootcause.group(conn, rootcause.active_rows(conn), bench.END)
+    check(groups[0]["kind"] == kind and groups[0]["start_ts"] > bench.END - 3600, f"{what} lost today is seen beside a fault from last month", str(groups))
 _, _, r, groups = look(lost=["VAV1_04"])
 check(len(groups) == 1 and groups[0]["kind"] == "controller_lost" and groups[0]["alarms"] == 9, "one lost VAV is one group of nine points", str(groups))
 _, _, r, groups = look(lost=[f"VAV1_0{i}" for i in range(1, 7)] + ["FCU1"])

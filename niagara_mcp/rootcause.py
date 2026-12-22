@@ -39,6 +39,18 @@ def device_of(name: str, equip: str | None) -> str | None:
     return m.group(1) if m else equip
 
 
+def _burst(rows: list[dict]) -> list[dict]:
+    """The largest set of rows that started within TOGETHER_S of each other; the latest one if two are equal.
+    Going by the oldest would let one fault from last month hide what went down today."""
+    rows = sorted(rows, key=lambda r: r["start_ts"])
+    best: list[dict] = []
+    for i, r in enumerate(rows):
+        run = [x for x in rows[i:] if x["start_ts"] - r["start_ts"] <= TOGETHER_S]
+        if len(run) >= len(best):
+            best = run
+    return best
+
+
 def _down(conn: sqlite3.Connection, active: list[dict]) -> tuple[list[dict], set[int]]:
     total: dict[str, int] = defaultdict(int)
     for r in conn.execute("SELECT name, equip_id FROM points WHERE present=1"):
@@ -52,17 +64,17 @@ def _down(conn: sqlite3.Connection, active: list[dict]) -> tuple[list[dict], set
             by_dev[dev].append(a)
     groups, used = [], set()
     for dev, rows in by_dev.items():
-        start = min(r["start_ts"] for r in rows)
-        rows = [r for r in rows if r["start_ts"] - start <= TOGETHER_S]
-        ids = {r["point_id"] for r in rows}
-        if len(ids) >= 3 and len(ids) >= 0.8 * total[dev]:
+        ids = {r["point_id"] for r in rows}     # a point that was already in fault went down with the rest
+        together = _burst(rows)
+        start = min(r["start_ts"] for r in together)
+        if len({r["point_id"] for r in together}) >= max(3, len(ids) / 2) and len(ids) >= 0.8 * total[dev]:
             groups.append({"kind": "controller_lost", "equip": dev, "start_ts": start, "alarms": len(ids),
                            "points": sorted({r["name"] for r in rows}),
                            "cause": f"{dev}: all of its points went into fault together ({len(ids)} of {total[dev]}). The "
                                     "station has most likely lost the controller. Check its power and its network connection "
                                     "(network_scan shows what still answers)."})
             used |= {id(r) for r in rows}
-    near = [g for g in groups if abs(g["start_ts"] - min((x["start_ts"] for x in groups), default=0)) <= TOGETHER_S]
+    near = _burst(groups)
     if len(near) >= 3:
         names = ", ".join(sorted(g["equip"] for g in near))
         first = min(g["start_ts"] for g in near)

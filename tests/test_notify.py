@@ -15,7 +15,7 @@ import threading
 
 import bench_db as bench
 
-from niagara_mcp import db, notify
+from niagara_mcp import db, health, notify, report
 
 FAILS: list[str] = []
 NOW = bench.END
@@ -135,7 +135,63 @@ n = len(posts)
 notify.tick(cfg, NOW + 86400 + 9000)
 check(len(posts) == n, "once")
 
+def broken(*a):
+    raise RuntimeError("no disk space")
+
+
+real = report.run_for
+report.run_for = broken
+cfg.data["notify"] = {**ON, "weekly_report": {"day": 2, "time": "07:00"}}
+week2 = NOW + 8 * 86400
+alarm("VAV1_01_ZNT", week2 - 3000)
+n = len(posts)
+outs = [notify.tick(cfg, week2 + 30 * i) for i in range(4)]
+check(len(posts) == n + 1 and "no disk space" in outs[0], "a report that cannot be built does not repeat the alarm message", str(outs))
+report.run_for = real
+cfg.data["notify"] = ON
+
+print("Back online inside the interval")
+t = NOW + 20 * 86400
+notify.tick(cfg, t - 5000)     # the daily override reminder goes first
+conn.execute("UPDATE poller_status SET device_online=0")
+notify.tick(cfg, t)
+notify.tick(cfg, t + 700)
+conn.execute("UPDATE poller_status SET device_online=1")
+notify.tick(cfg, t + 800)
+notify.tick(cfg, t + 1700)
+check("answers again" in json.dumps(posts[-1]) and "unknown time" not in json.dumps(posts[-1]), "a return that has to wait still says since when", str(posts[-1])[:500])
+
+print("Station load")
+levels = iter([True, False, True, False, True])
+real_assess = health.assess
+hot = [{"level": "warning", "what": "cpu", "value": 81, "limit": 80, "message": "Station CPU is around 81%"}]
+n = len(posts)
+for i, high in enumerate(levels):
+    health.assess = lambda *a, high=high: hot if high else []
+    notify.tick(cfg, t + 4000 + 1800 * i)
+check(len(posts) == n + 1, "CPU hovering at the limit is one message, not one each time", f"{len(posts) - n}")
+health.assess = real_assess
+
+print("Overrides past their time limit")
+conn.execute("UPDATE active_overrides SET release_ts=?", (t + 20000,))
+n = len(posts)
+notify.tick(cfg, t + 20300)
+check(len(posts) == n, "nothing while the release may still be under way")
+notify.tick(cfg, t + 21000)
+notify.tick(cfg, t + 23000)
+check(len(posts) == n + 1 and "could not be released" in json.dumps(posts[-1]), "a release that keeps failing is reported, once", str(posts[-1])[:500])
+
 print("Webhook rules")
+cfg.data["notify"] = {**ON, "email": None}
+os.environ["TEST_HOOK"] = "https://bad host/secret-path"
+try:
+    notify.send(cfg, "s", "t")
+    got = "sent"
+except notify.NotifyError as exc:
+    got = str(exc)
+except Exception as exc:
+    got = f"{type(exc).__name__}: {exc} (not handled)"
+check("not a valid" in got and "secret-path" not in got, "a mistyped URL is refused without showing it", got)
 os.environ["TEST_HOOK"] = "http://example.com/x"
 cfg.data["notify"] = {**ON, "email": None}
 for want, setup in (("https", None), ("302", 302)):
