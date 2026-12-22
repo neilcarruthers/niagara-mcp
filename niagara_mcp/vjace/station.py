@@ -268,8 +268,8 @@ class Station:
                 bad = (lo is not None and p.value < lo + band) or (hi is not None and p.value > hi - band)
             else:
                 bad = p.value == hi
-            if p.fault:
-                bad = False
+            if p.fault or (p.name == "HW_HWS_T" and not self.points["HW_Plant_Ena"].value):
+                bad = False     # the low hot water alarm is inhibited while the plant is off
             held = self._alarm_for[p.name] = self._alarm_for.get(p.name, 0.0) + dt if bad else 0.0
             alarm = bad and (p.alarm or held >= 10)
             if alarm != p.alarm:

@@ -134,7 +134,7 @@ class Vav(Controller):
         self.sp = a("ZNT_SP", "AV", 21.5, "degreesCelsius", "Occupied zone temperature setpoint", w=True, export={8})
         self.eff = a("ZNT_Eff_SP", "AV", 21.5, "degreesCelsius", "Effective zone temperature setpoint")
         self.flow_sp = a("Flow_SP", "AV", 60.0, "litersPerSecond", "Airflow setpoint")
-        self.occ = a("Occ_Cmd", "BV", 1, desc="Occupancy command from the station", w=True)
+        self.occ = a("Occ_Cmd", "BV", 1, desc="Occupancy command from the station", his=0, w=True)
         self.dmpr = a("Dmpr", "AO", 40.0, "percent", "Damper position command", export={8})
         self.vlv = a("HW_Vlv", "AO", 0.0, "percent", "Reheat valve", export={8})
         self.real_pos = 40.0
@@ -195,7 +195,7 @@ class Ahu(Controller):
         self.frz = a("Freeze_Alm", "BI", 0, desc="Freezestat, mixed air below 2 °C", limits=(None, 1))
         self.sat_sp = a("SAT_SP", "AV", 14.0, "degreesCelsius", "Supply air temperature setpoint", w=True, export={8}, his=900)
         self.dsp_sp = a("DSP_SP", "AV", 250.0, "pascals", "Duct static pressure setpoint", w=True, export={8})
-        self.occ = a("Occ_Cmd", "BV", 1, desc="Occupancy command from the station", w=True, export={8})
+        self.occ = a("Occ_Cmd", "BV", 1, desc="Occupancy command from the station", his=0, w=True, export={8})
         self.mode = a("Mode_Sts", "MSI", 1, desc="Operating mode", states=["Off", "Heating", "Economizer", "Cooling"])
         self.sf_cmd = a("SF_Cmd", "BO", 1, desc="Supply fan start/stop", export={8}, his=0)
         self.sf_spd = a("SF_Spd", "AO", 60.0, "percent", "Supply fan VFD speed", export={8}, his=900)
@@ -242,6 +242,7 @@ class Ahu(Controller):
             self.temp_pi.reset(0)
             oa, chw, hw = 0.0, 0.0, 0.0
             self.mode.value = 1
+        hw *= clamp((38.0 - self.sat_true) / 3.0, 0.0, 1.0)  # duct high limit, on its own sensor
         self.oad.command(round(oa, 1))
         self.hwv.command(round(hw, 1))
         self.chwv.command(round(chw, 1))
@@ -408,7 +409,7 @@ class Fcu(Controller):
         self.dat = a("DAT", "AI", 25.0, "degreesCelsius", "Discharge air temperature")
         self.f_sts = a("SF_Sts", "BI", 0, desc="Fan status", his=0)
         self.sp = a("ZNT_SP", "AV", 21.0, "degreesCelsius", "Lobby temperature setpoint", w=True, export={8})
-        self.occ = a("Occ_Cmd", "BV", 1, desc="Occupancy command from the station", w=True)
+        self.occ = a("Occ_Cmd", "BV", 1, desc="Occupancy command from the station", his=0, w=True)
         self.f_cmd = a("SF_Cmd", "BO", 0, desc="Fan start/stop", export={8}, his=0)
         self.vlv = a("HW_Vlv", "AO", 0.0, "percent", "Hot water valve", export={8}, his=900)
         self.ef_sts = a("Sts", "BI", 0, desc="Washroom exhaust fan status", prefix="EF1", his=0)
@@ -450,7 +451,7 @@ class Rtu(Controller):
         self.f_sts = a("SF_Sts", "BI", 0, desc="Supply fan status", his=0)
         self.c_sts = a("Comp1_Sts", "BI", 0, desc="Compressor 1 status", his=0)
         self.sp = a("ZNT_SP", "AV", 20.0, c, "Gym temperature setpoint", w=True, export={8})
-        self.occ = a("Occ_Cmd", "BV", 1, desc="Occupancy command from the station", w=True, export={8})
+        self.occ = a("Occ_Cmd", "BV", 1, desc="Occupancy command from the station", his=0, w=True, export={8})
         self.f_cmd = a("SF_Cmd", "BO", 0, desc="Supply fan start/stop", export={8}, his=0)
         self.c_cmd = a("Comp1_Cmd", "BO", 0, desc="Compressor 1 start/stop", his=0)
         self.htg = a("Htg_Cmd", "BO", 0, desc="Gas heat stage 1", export={8}, his=0)

@@ -210,6 +210,20 @@ async def main() -> int:
             bench("/api/online", {"name": "VAV1_04", "on": True})
             check(await until(lambda: not at("VAV1_04_ZNT")["fault"], 40), "it recovers when reconnected")
 
+            print("Analysis over the station's own history (the poller has been up for about a minute)")
+            await call("read_control_details")
+            ok, d = await call("infer_sequence", equip="AHU1")
+            md = d.get("markdown", "") if ok else str(d)
+            check("AHU1_SF_Sts proves AHU1_SF_Cmd" in md and "AHU1_HW_Vlv) has no history" not in md, "infer_sequence uses it, and finds AHU-1 by the name AHU1", md)
+            ok, d = await call("infer_sequence", equip="plant")
+            md = d.get("markdown", "") if ok else str(d)
+            check("reset from outside air: 80" in md or "follows outside air" in md, "the hot water reset is recovered from history", md[600:2500])
+            ok, d = await call("run_fault_checks", since="-2d")
+            check(ok and any("station's own history" in n for n in d["notes"]), "run_fault_checks uses it", str(d.get("notes") if ok else d))
+            ok, d = await call("energy_summary", since="-1d")
+            m = next((m for m in d["meters"] if m["name"].endswith("Active Power")), {}) if ok else {}
+            check(m.get("data_coverage_pct", 0) > 95, "energy_summary covers the day", str({k: m.get(k) for k in ("total", "data_coverage_pct")}))
+
             print("Control details")
             ok, d = await call("read_control_details")
             check(ok and d["loops"] == 1 and d["points_with_limits"] >= 13, "the Loop object and alarm limits are read", str(d))

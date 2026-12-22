@@ -42,6 +42,8 @@ class Bench:
     async def start(self) -> None:
         a = self.args
         t0 = time.time()
+        if a.fault_history:
+            self.plant.faults |= {f for f in a.fault or [] if f in FAULTS}
         self.station.backfill(t0, a.backfill_days)
         ip = a.ip if "/" in a.ip else a.ip + "/24"
         host = ip.split("/")[0]
@@ -163,6 +165,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--slot-names", action="store_true", help="export every point under its full slot path")
     ap.add_argument("--fault", action="append", metavar="ID", help="start with a fault on (repeatable): "
                     + ", ".join(FAULTS) + ", offline:<controller>")
+    ap.add_argument("--fault-history", action="store_true", help="run the --fault faults through the generated history too")
     ap.add_argument("--brand", default="simulated", help="brandId in the Fox hello, e.g. webs or vykon")
     ap.add_argument("--fox-port", type=int, default=1911, help="0 turns the Fox hello off")
     ap.add_argument("--web-ip", default="127.0.0.1", help="bench page address; it has no login, so keep it local")
