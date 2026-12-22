@@ -401,7 +401,9 @@ def infer(point: Any, abbrev: dict[str, list[str]], equip_rules: list[dict] | No
     if set(expand(rest, abbrev)[0]) & set(ELEC) or unit_quantity(units) in ELEC:
         phase, rest = parse_phase(rest)
     name_atoms, unknown = expand(rest, abbrev)
-    desc_atoms, _ = expand(tokenize(point["description"] or ""), abbrev)
+    # a temperature in the description ("below 2 °C") is not the _C of a command
+    desc = re.sub(r"[°º]\s*[CFK]\b", " ", point["description"] or "")
+    desc_atoms, _ = expand(tokenize(desc), abbrev)
     unknown = [u for u in unknown if not (u.lower() == "factor" and "power" in name_atoms)]
     nd, dd = _dims(name_atoms), _dims(desc_atoms)
     p = Proposal(equip=equip)

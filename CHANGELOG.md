@@ -3,6 +3,10 @@
 ## Unreleased
 
 - New virtual JACE bench (`vjace.py`, `niagara-mcp-vjace`, docs/VIRTUAL_JACE.md): a simulated Niagara station that polls twelve simulated field controllers over BACnet on two routed trunks and BACnet/IP, with a building model behind them, station histories, schedules, alarms, a Loop object, a Fox hello, switchable faults and a local bench page. `tests/e2e_vjace.py` runs it with the poller and the MCP server.
+- `run_fault_checks`, `infer_sequence`, `cx_run_passive` and `energy_summary` now use the histories copied from the station wherever the poller has no samples (before it was installed, or while it was off). Before, they read only the poller's own samples, so a newly connected site showed "no history" even with years of trends on the JACE. The poller's samples still win where both exist. Values logged on change are held between records; missed interval records stay a gap.
+- `run_fault_checks`: starts per hour are counted per hour of data, not per hour of window, so partial data no longer hides short cycling. Equipment can be named loosely (`AHU1`, `ahu-01`), here and in `infer_sequence`.
+- `infer_sequence`: `equip='plant'` now returns the water plants, as documented (it matched nothing). Days with no data are no longer reported as "off"; a fan that cycles on demand is described that way instead of with meaningless start times; an outside air lockout is only claimed when it explains the data better than "always on" or "always off"; plant water points with no equipment in their name (`HW_HWS_T`) are used; clearer wording for binary alarms and for points that exist but have no history.
+- Tagging: "°C" or "°F" in a description is no longer read as the `_C` of a command. Alarm inputs such as freezestats export to Brick as `Failure_Alarm`, not `Sensor_Failure_Alarm`.
 
 ## 1.9.0 (2026-12-14)
 

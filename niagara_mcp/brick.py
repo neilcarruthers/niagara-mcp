@@ -274,7 +274,8 @@ def derive(conn: sqlite3.Connection, cfg) -> dict:
                 # take brickschema's answer when it is one class that refines the table's
                 if len(bs) == 1 and onto is not None:
                     only = next(iter(bs))
-                    if only != table and onto.is_subclass(only, table):
+                    # "sensor" on an alarm only says it is an input; it is not an alarm about a failed sensor
+                    if only not in (table, "Sensor_Failure_Alarm") and onto.is_subclass(only, table):
                         cls, origin = only, "brickschema"
                 if bs:
                     if cls in bs or table in bs:

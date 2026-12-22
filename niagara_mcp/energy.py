@@ -42,7 +42,7 @@ import statistics
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from . import db
+from . import db, pointhistory
 
 DEFAULTS: dict[str, Any] = {
     "occupied_days": [0, 1, 2, 3, 4],  # Monday = 0
@@ -678,11 +678,20 @@ def _meter_summary(conn: sqlite3.Connection, meter: dict, s: dict, cal: Calendar
     use_history = meter["source"] == "history"
     rows = _rows(conn, meter, start, end, use_history)
     inside = [r for r in rows if start <= r[0] <= end]
-    if not inside and meter["source"] == "point" and meter.get("log_id"):
-        hist = _rows(conn, meter, start, end, True)
-        if any(start <= t <= end for t, _ in hist):
-            rows, inside, use_history = hist, [r for r in hist if start <= r[0] <= end], True
-            notes.append("No polled readings in the window; used the station history linked to this point.")
+    if meter["source"] == "point" and meter.get("log_id"):
+        if not inside:
+            hist = _rows(conn, meter, start, end, True)
+            if any(start <= t <= end for t, _ in hist):
+                rows, inside, use_history = hist, [r for r in hist if start <= r[0] <= end], True
+                notes.append("No polled readings in the window; used the station history linked to this point.")
+        else:
+            merged, from_station = pointhistory.point_rows(conn, meter["id"], start, end)
+            if from_station:
+                have = {t for t, _ in merged}
+                scale = float(meter["scale"])
+                rows = sorted([(t, float(v) * scale) for t, v in merged if v is not None] + [r for r in rows if r[0] not in have])
+                inside = [r for r in rows if start <= r[0] <= end]
+                notes.append("Used the station history linked to this point where the poller has no samples.")
 
     peaks: list[tuple[float, float]] = []  # (ts, rate) candidate peak samples (rate meters)
     if meter["measure"] == "counter":

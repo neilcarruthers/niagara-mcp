@@ -72,7 +72,7 @@ import sqlite3
 from typing import Any, Awaitable, Callable
 
 from . import db
-from . import overrides
+from . import overrides, pointhistory
 
 OPS = ("==", "!=", ">", ">=", "<", "<=", "between", "approx", "follows")
 MODES = ("passive", "active")
@@ -493,15 +493,7 @@ def _series(conn: sqlite3.Connection, name: str, start: float, end: float) -> tu
     if row is None:
         return [], []
     pid = row["id"]
-    rows = []
-    before = conn.execute(
-        "SELECT ts, value FROM readings WHERE point_id=? AND ts<? AND value IS NOT NULL ORDER BY ts DESC LIMIT 1",
-        (pid, start)).fetchone()
-    if before:
-        rows.append((before["ts"], before["value"]))
-    rows += [(r["ts"], r["value"]) for r in conn.execute(
-        "SELECT ts, value FROM readings WHERE point_id=? AND ts>=? AND ts<=? AND value IS NOT NULL ORDER BY ts",
-        (pid, start, end))]
+    rows = [r for r in pointhistory.point_rows(conn, pid, start, end)[0] if r[1] is not None]
     cur = conn.execute("SELECT ts, value FROM current WHERE point_id=?", (pid,)).fetchone()
     if cur and cur["value"] is not None and cur["ts"] is not None and cur["ts"] <= end:
         if not rows or cur["ts"] > rows[-1][0]:
