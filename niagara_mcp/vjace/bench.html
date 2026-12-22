@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Virtual JACE bench</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f5f4;--panel:#fff;--ink:#17211d;--dim:#5b6a63;--line:#d5dcd8;--go:#1b7a4b;--hand:#a35a00;--bad:#b3261e;--sel:#e3eee8}
+@media(prefers-color-scheme:dark){:root{--bg:#101614;--panel:#18211d;--ink:#e4ebe7;--dim:#93a39b;--line:#2c3833;--go:#5cc795;--hand:#f0a94b;--bad:#ff8a80;--sel:#22302a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}
+header{padding:14px 16px;background:var(--panel);border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;gap:6px 22px;align-items:center}
+h1{font-size:18px;margin:0}h2{font-size:15px;margin:0 0 8px}header span{color:var(--dim)}header b{color:var(--ink);font-variant-numeric:tabular-nums}
+label.ctl{display:flex;gap:8px;align-items:center;color:var(--dim)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:14px;padding:14px 16px;max-width:1400px;margin:auto}
+@media(max-width:900px){main{grid-template-columns:minmax(0,1fr)}}
+section,details{background:var(--panel);border:1px solid var(--line);border-radius:6px;margin-bottom:12px}
+section{padding:12px}summary{padding:11px 12px;cursor:pointer;display:flex;flex-wrap:wrap;gap:2px 12px;align-items:baseline}
+summary .a{color:var(--dim);font-size:13px}summary .s{margin-left:auto;font-size:13px;color:var(--go)}.off .s,.bad{color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px 12px;border-top:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--dim);font-weight:500;font-size:12px}td.v{font-variant-numeric:tabular-nums;white-space:nowrap}.hand{color:var(--hand);font-weight:600}
+small{display:block;color:var(--dim)}button,input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:6px 10px}
+button{cursor:pointer}button:focus-visible,input:focus-visible,summary:focus-visible,select:focus-visible{outline:2px solid var(--go);outline-offset:1px}
+.f{display:flex;gap:9px;padding:6px 0;align-items:flex-start}.f input{margin-top:4px}ol{list-style:none;margin:0;padding:0;font-size:13px;max-height:420px;overflow:auto}
+li{padding:5px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}li time{color:var(--dim);margin-right:8px}
+form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 12px;background:var(--sel)}form input{width:110px}#err{color:var(--bad);padding:0 16px}
+</style></head><body>
+<header><h1 id="st">Virtual JACE</h1><span>Simulated station. <b id="tm"></b></span><span>Outside <b id="oat"></b></span>
+<label class="ctl">Weather shift °C <input id="off" type="number" step="1" min="-40" max="45" style="width:80px"></label>
+<label class="ctl">Building speed <select id="fast"><option value="1">1×</option><option value="5">5×</option><option value="10">10×</option><option value="30">30×</option></select></label></header>
+<p id="err" role="alert"></p>
+<main><div id="dev"></div><div><section><h2>Faults</h2><div id="flt"></div></section><section><h2>Events</h2><ol id="ev"></ol></section></div></main>
+<script>
+const $=i=>document.getElementById(i),el=(t,p={},...k)=>{const e=Object.assign(document.createElement(t),p);e.append(...k);return e};
+const U={degreesCelsius:"°C",percent:"%",pascals:"Pa",kilopascals:"kPa",litersPerSecond:"L/s",kilowatts:"kW",amperes:"A",volts:"V",cubicMeters:"m³",noUnits:""};
+let S=null,open=new Set(["AHU1"]),edit=null,busy=false;
+async function post(p,b){const r=await fetch(p,{method:"POST",headers:{"X-VJACE":"1"},body:JSON.stringify(b)});if(!r.ok){$("err").textContent=(await r.json().catch(()=>({error:"Request failed"}))).error}else{$("err").textContent=""}load()}
+const show=(p,v)=>v==null?"":p.states?p.states[v-1]:p.kind[0]=="B"?(v?"On":"Off"):(+v.toFixed(2))+" "+(U[p.units]??p.units??"");
+function form(p,field){const f=el("form"),v=p.kind[0]=="B"?el("select",{},el("option",{value:1},"On"),el("option",{value:0},"Off")):p.states?el("select",{},...p.states.map((s,i)=>el("option",{value:i+1},s))):el("input",{type:"number",step:"any",value:p.v,required:true});
+v.setAttribute("aria-label","Value");const pr=el("input",{type:"number",min:1,max:16,value:8});pr.setAttribute("aria-label","Priority");
+const wh=el("select",{},el("option",{value:"station"},"in the station"));wh.setAttribute("aria-label","Where");if(field&&p.field_ok)wh.append(el("option",{value:"field"},"at the controller"));
+const b={point:p.name},send=val=>{post("/api/override",{...b,value:val,priority:+pr.value,where:wh.value});edit=null;draw(1)};
+f.append(v,"at priority",pr,wh,el("button",{type:"submit"},"Set"),el("button",{type:"button",onclick:()=>send(null)},"Release"),el("button",{type:"button",onclick:()=>{edit=null;draw(1)}},"Close"));
+f.onsubmit=e=>{e.preventDefault();send(+v.value)};return f}
+function table(ps,field){const t=el("table",{},el("tr",{},...["Point","Value","In control"].map(x=>el("th",{},x))));
+for(const p of ps){p.field_ok=["AO","BO"].includes(p.kind)||p.field_at!==null;const nm=p.name.split(".points.").pop();
+const c=p.at?"Priority "+p.at:p.field_at?"Controller, "+p.field_at:"";
+const r=el("tr",{},el("td",{},nm,el("small",{},p.desc)),el("td",{className:"v"+(p.alarm||p.fault?" bad":"")},show(p,p.v),p.fault?el("small",{className:"bad"},"fault"):p.alarm?el("small",{className:"bad"},"in alarm"):""),
+el("td",{className:p.at&&p.at<16||p.field_at&&p.field_at<16?"hand":""},c,p.cmd?el("small",{},p.bw.length?"BACnet writable at "+p.bw.join(", "):"not BACnet writable"):""));
+if(p.cmd){r.lastChild.append(el("button",{onclick:()=>{edit=p.name;draw(1)}},"Override"))}t.append(r);
+if(edit==p.name)t.append(el("tr",{},el("td",{colSpan:3,style:"padding:0"},form(p,field))))}return t}
+function group(id,title,addr,status,bad,body){const d=el("details",{open:open.has(id),className:bad?"off":""},el("summary",{},el("strong",{},title),el("span",{className:"a"},addr),el("span",{className:"s"},status)));
+d.ontoggle=()=>{d.open?open.add(id):open.delete(id);if(d.open&&d.childElementCount<2)draw(1)};if(open.has(id))d.append(...body());return d}
+function draw(now){if(!S)return;$("st").textContent=S.station;$("tm").textContent=S.time;$("oat").textContent=S.oat+" °C";
+if(document.activeElement!=$("off"))$("off").value=S.offset;$("fast").value=S.fast;
+if(now||!edit){ // an open override form is left alone by the 2 s refresh
+const g=[group("own","Station points",S.schedules.map(s=>s.name+": "+s.v).join("   "),"",false,()=>[table(S.own,false)])];
+for(const d of S.devices)g.push(group(d.name,d.name,d.address+"   "+d.model+"   device "+d.instance,d.down?"Down":d.online?"Polled "+d.age+" s ago":"Disconnected",d.down||!d.online,()=>[el("div",{style:"padding:0 12px 10px"},el("button",{onclick:()=>post("/api/online",{name:d.name,on:!d.online})},d.online?"Disconnect from the network":"Reconnect")),table(d.points,true)]));
+$("dev").replaceChildren(...g)}
+if(!$("flt").contains(document.activeElement)||!$("flt").children.length)$("flt").replaceChildren(...S.faults.map(f=>{const c=el("input",{type:"checkbox",checked:f.on});c.onchange=()=>{c.blur();post("/api/fault",{id:f.id,on:c.checked})};return el("label",{className:"f"},c,el("span",{},f.text))}));
+$("ev").replaceChildren(...(S.events.length?S.events.map(e=>el("li",{},el("time",{},e.t),e.text)):[el("li",{},"Nothing yet. BACnet writes, alarms and faults show here.")]))}
+async function load(){if(busy)return;busy=true;try{S=await(await fetch("/api/state")).json();if($("err").textContent.startsWith("Lost"))$("err").textContent="";draw()}catch{$("err").textContent="Lost contact with the bench. Is it still running?"}busy=false}
+$("off").onchange=e=>post("/api/weather",{offset:+e.target.value});$("fast").onchange=e=>post("/api/fast",{x:+e.target.value});load();setInterval(load,2000);
+</script></body></html>

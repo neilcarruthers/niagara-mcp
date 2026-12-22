@@ -80,6 +80,7 @@ This gives you these commands:
 | `niagara-mcp-setup` | `init` wizard, `register` with Claude Desktop, `doctor` health check | `python niagara_setup.py` / `doctor.bat` |
 | `niagara-mcp-bacnet` | command-line BACnet tests (`whois`, `list`, `read`, `write` ...) | `python bacnet_client.py` |
 | `niagara-mcp-sim` | simulated JACE | `python sim_jace.py` / `run_sim.bat` |
+| `niagara-mcp-vjace` | virtual JACE with field controllers ([docs](docs/VIRTUAL_JACE.md)) | `python vjace.py` / `run_vjace.bat` |
 | `niagara-mcp-report` | building health report | `python report.py` |
 | `niagara-mcp-s223` | 223P ontology fetch, export and validation | `python s223.py` |
 
@@ -200,6 +201,8 @@ niagara-mcp keeps `config.yaml`, `data\` (the SQLite databases and exports), `lo
 A pip install with nothing set uses the per-user folder. `niagara-mcp-setup init` writes `config.yaml` there, and `niagara-mcp-setup doctor` prints the folder in use. Relative paths inside a config file (`data/bas.db`, `logs`) are taken from the folder that holds that config file. `NIAGARA_MCP_CONFIG` still points the server and poller at a different config file. Claude Desktop starts the server from an arbitrary folder, so with pip set `NIAGARA_MCP_HOME` in its config entry if you want anything other than the per-user folder (`niagara-mcp-setup register` adds it for you when it is set in your shell).
 
 ## Try it without a JACE
+
+**Fuller bench:** the [virtual JACE](docs/VIRTUAL_JACE.md) (`vjace.py`, `niagara-mcp-vjace`) is a simulated station with twelve simulated field controllers behind it, two routed trunks, a building that responds to overrides, and faults you can switch on. The rest of this section is the smaller, flat simulator.
 
 `run_sim.bat` starts a simulated JACE (one AHU, two VAVs, a boiler and pump, health AVs and the test points). `run_poller_sim.bat` polls it into a separate database, `data\sim.db`. With pip, run `niagara-mcp-sim` in one terminal and `NIAGARA_MCP_CONFIG=config.sim.yaml niagara-mcp-poller` in another (PowerShell: `$env:NIAGARA_MCP_CONFIG="config.sim.yaml"`); `config.sim.yaml` on its own means the copy shipped in the package. To point Claude Desktop at the simulator, add this to the server entry in the Claude config:
 

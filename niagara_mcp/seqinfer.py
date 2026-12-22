@@ -33,6 +33,7 @@ from datetime import datetime
 from typing import Any
 
 from . import db, fdd, tagger
+from .tagger import norm_key
 
 DEFAULTS: dict[str, Any] = {
     "days": 14,
@@ -262,6 +263,15 @@ def groups(conn: sqlite3.Connection, equip: str | None = None) -> list[dict]:
                 hw += eps
             elif any({"chilled", "water"} <= p.words for p in eps):
                 chw += eps
+    # Plant water points often carry no equipment in their name (HW_HWS_T, CHWS_SP): they belong to the plant.
+    # Only for a plant the site is known to have, and never domestic water.
+    for p in pts:
+        if p.equip or "domestic" in p.words or "water" not in p.words or {"meter", "energy", "volume"} & p.words:
+            continue
+        if hw and "hot" in p.words and "chilled" not in p.words:
+            hw.append(p)
+        elif chw and "chilled" in p.words and "hot" not in p.words:
+            chw.append(p)
     oat = find(pts, "oat")
     if hw:
         out.append({"id": "Hot water plant", "kind": "hwPlant", "points": hw + ([oat] if oat and oat not in hw else [])})
@@ -392,6 +402,8 @@ def threshold(x, y_on, s) -> dict | None:
             if best is None or acc > best[0]:
                 best = (acc, t, below)
     acc, t, below = best
+    if acc < max(n_on, len(pairs) - n_on) / len(pairs) + 0.02:
+        return None  # no better than saying "always on" or "always off": x does not explain y
     # switching points: x when y turned on, and when it turned off
     on_x, off_x = [], []
     prev = None
@@ -477,20 +489,26 @@ def occupancy(data: Data, on: list[bool | None]) -> dict | None:
         return None
     starts: dict[int, list[float]] = {}
     stops: dict[int, list[float]] = {}
-    days_on: dict[int, set] = {}
+    seen: dict[int, list[int]] = {}  # weekday -> [samples with data, samples on]
+    dates: set = set()
     prev = None
     for t, x in zip(data.grid, on, strict=True):
         if x is None:
             continue
         dt = datetime.fromtimestamp(t, data.tz) if data.tz else datetime.fromtimestamp(t)
         hour = dt.hour + dt.minute / 60
-        if x:
-            days_on.setdefault(dt.weekday(), set()).add(dt.date())
+        count = seen.setdefault(dt.weekday(), [0, 0])
+        count[0] += 1
+        count[1] += bool(x)
+        dates.add(dt.date())
         if prev is not None and x != prev:
             (starts if x else stops).setdefault(dt.weekday(), []).append(hour)
         prev = x
     always = sum(1 for x in on if x) / max(1, sum(1 for x in on if x is not None))
-    out = {"on_fraction": round(always, 3), "days": {}}
+    out = {"on_fraction": round(always, 3), "days": {},
+           "starts_per_day": round(sum(len(v) for v in starts.values()) / max(1, len(dates)), 1),
+           "no_data_days": [wd for wd in range(7) if wd not in seen],
+           "all_day": [wd for wd, (n, on_n) in seen.items() if on_n == n]}
     for wd in range(7):
         st, sp = starts.get(wd, []), stops.get(wd, [])
         if st or sp:
@@ -515,14 +533,16 @@ def _days_text(occ: dict) -> str:
 
     def key(wd):
         d = occ["days"].get(wd)
-        return (d["start"], d["stop"]) if d else None
+        if d:
+            return f"{d['start'] or '?'}-{d['stop'] or '?'}"
+        return "not seen (no data)" if wd in occ["no_data_days"] else "all day" if wd in occ["all_day"] else "off"
 
     def flush():
         if not run:
             return
         k = key(run[0])
         label = WEEKDAYS[run[0]] if len(run) == 1 else f"{WEEKDAYS[run[0]]}-{WEEKDAYS[run[-1]]}"
-        parts.append(f"{label} {k[0] or '?'}-{k[1] or '?'}" if k else f"{label} off")
+        parts.append(f"{label} {k}")
 
     for wd in range(7):
         k = key(wd)
@@ -533,6 +553,13 @@ def _days_text(occ: dict) -> str:
         last_key = k
     flush()
     return "; ".join(parts)
+
+
+CYCLING_STARTS = 4.0  # more starts a day than this is cycling on demand, where a typical start time means nothing
+
+
+def _cycling_text(occ: dict) -> str:
+    return f"about {occ['starts_per_day']:g} starts a day, on {occ['on_fraction']:.0%} of the time"
 
 
 def _conf(acc: float, n: int, floor: float = 0.5) -> float:
@@ -599,14 +626,14 @@ def configured(conn: sqlite3.Connection, pts: list[Pt]) -> list[Statement]:
             lo_on, hi_on = bool(en[0]), bool(en[1])
         elif isinstance(en, str):
             lo_on, hi_on = "low" in en.lower(), "high" in en.lower()
-        bits = []
+        bits, when = [], None
         if lim.get("high_limit") is not None and hi_on:
             bits.append(f"high limit {_fmt(lim['high_limit'], p.units)}")
         if lim.get("low_limit") is not None and lo_on:
             bits.append(f"low limit {_fmt(lim['low_limit'], p.units)}")
         if lim.get("alarm_value") is not None:
-            bits.append(f"alarm when {lim['alarm_value']}")
-        if not bits:
+            when = f"alarms when {lim['alarm_value']}"
+        if not bits and not when:
             continue
         extra = []
         if lim.get("deadband") is not None:
@@ -614,7 +641,8 @@ def configured(conn: sqlite3.Connection, pts: list[Pt]) -> list[Statement]:
         if lim.get("time_delay") is not None:
             extra.append(f"delay {_fmt(lim['time_delay'])} s")
         out.append(Statement("Alarms and limits",
-                             f"{p.name} alarms at {', '.join(bits)}" + (f" ({', '.join(extra)})" if extra else "") + ".",
+                             f"{p.name} " + " and ".join(([f"alarms at {', '.join(bits)}"] if bits else []) + ([when] if when else []))
+                             + (f" ({', '.join(extra)})" if extra else "") + ".",
                              "confirmed", points=[p.name], evidence={"limits": lim}))
     # who commands each output right now: priority 16 is usually the controller's own logic
     for r in conn.execute("SELECT point_id, priority_array FROM command_state"):
@@ -667,6 +695,9 @@ def analyse_ahu(d: Data, pts: list[Pt], s: dict) -> list[Statement]:
         if o and o["on_fraction"] > 0.97:
             out.append(Statement(sec[0], f"The supply fan ran continuously ({o['on_fraction']:.0%} of the window).",
                                  "observed", 0.9, [fan.name], {"occupancy": o}))
+        elif o and o["starts_per_day"] > CYCLING_STARTS:
+            out.append(Statement(sec[0], f"The supply fan cycles on demand for at least part of the time ({_cycling_text(o)}).",
+                                 "observed", 0.7, [fan.name], {"occupancy": o}))
         elif o and o["days"]:
             out.append(Statement(sec[0], f"The supply fan runs on a schedule: {_days_text(o)}.", "observed",
                                  _conf(0.85, sum(v['n'] for v in o["days"].values()) * 20), [fan.name], {"occupancy": o}))
@@ -868,7 +899,7 @@ def analyse_vav(d: Data, pts: list[Pt], s: dict) -> list[Statement]:
         if o and o["days"]:
             out.append(Statement(sec[0], f"Occupied hours: {_days_text(o)}.", "observed", 0.8, [occ.name], o))
     else:
-        out.append(_missing(sec[0], "occupancy"))
+        out.append(_missing(sec[0], "occupancy", occ))
     flow, flow_sp = find(pts, "flow"), find(pts, "flow_sp")
     fmin, fmax = find(pts, "flow_min"), find(pts, "flow_max")
     if flow_sp:
@@ -946,6 +977,9 @@ def analyse_terminal(d: Data, pts: list[Pt], s: dict, kind: str) -> list[Stateme
         o = occupancy(d, fan_on)
         if o and o["on_fraction"] > 0.97:
             out.append(Statement(sec[0], "The fan runs continuously.", "observed", 0.85, [fan.name], o))
+        elif o and o["starts_per_day"] > CYCLING_STARTS:
+            out.append(Statement(sec[0], f"The fan cycles on demand for at least part of the time ({_cycling_text(o)}).",
+                                 "observed", 0.7, [fan.name], o))
         elif o and o["days"]:
             out.append(Statement(sec[0], f"The fan runs {_days_text(o)} (cycles with demand when off-hours, if any).",
                                  "observed", 0.7, [fan.name], o))
@@ -1147,7 +1181,7 @@ def infer(conn: sqlite3.Connection, settings: dict | None, start: float, end: fl
     data = Data(conn, s, start, end, tz)
     results = []
     for g in groups(conn, None):
-        if equip and g["id"].lower() != equip.lower() and not (equip.lower() in ("plant", "plants") and "Plant" in g["id"]):
+        if equip and norm_key(g["id"]) != norm_key(equip) and not (equip.lower() in ("plant", "plants") and g["kind"] in ("hwPlant", "chwPlant")):
             continue
         pts = g["points"]
         kind = g["kind"]

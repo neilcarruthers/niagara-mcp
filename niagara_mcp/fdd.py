@@ -19,7 +19,8 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import db
+from . import db, pointhistory
+from .tagger import norm_key
 
 DEFAULTS: dict[str, Any] = {
     "window_hours": 24,
@@ -113,19 +114,15 @@ class Context:
         self.grid = [self.start + i * self.step_s for i in range(max(0, n))]
         self.min_samples = max(1, int(-(-float(s["min_duration_min"]) * 60.0 // self.step_s)))
         self.no_data: set[int] = set()
+        self.from_station: set[int] = set()  # points whose copied station history filled part of the window
         self._cache: dict[int, Series] = {}
 
     def series(self, point_id: int) -> Series:
         if point_id in self._cache:
             return self._cache[point_id]
-        rows: list[tuple[float, float | None]] = []
-        before = self.conn.execute(
-            "SELECT ts, value FROM readings WHERE point_id=? AND ts<? ORDER BY ts DESC LIMIT 1", (point_id, self.start)
-        ).fetchone()
-        if before:
-            rows.append((float(before["ts"]), before["value"]))
-        rows += [(float(r["ts"]), r["value"]) for r in self.conn.execute(
-            "SELECT ts, value FROM readings WHERE point_id=? AND ts>=? AND ts<=? ORDER BY ts", (point_id, self.start, self.end))]
+        rows, from_station = pointhistory.point_rows(self.conn, point_id, self.start, self.end)
+        if from_station:
+            self.from_station.add(point_id)
         cur = self.conn.execute("SELECT value, ts FROM current WHERE point_id=?", (point_id,)).fetchone()
         if cur and cur["ts"] is not None and cur["value"] is not None:
             cts = float(cur["ts"])
@@ -158,13 +155,11 @@ def _finding(rule: str, severity: str, equip: str | None, points: list[str], mes
 
 def _load_points(conn: sqlite3.Connection, equip: str | None) -> list[dict]:
     sql = "SELECT id, object_type, name, units, equip_id, tags FROM points WHERE present=1 AND tag_status != 'excluded'"
-    args: tuple = ()
-    if equip:
-        sql += " AND lower(equip_id) = lower(?)"
-        args = (equip.strip(),)
     out = []
-    for r in conn.execute(sql + " ORDER BY equip_id, name", args):
+    for r in conn.execute(sql + " ORDER BY equip_id, name"):
         p = dict(r)
+        if equip and norm_key(p["equip_id"] or "") != norm_key(equip):   # AHU1, ahu-01 and AHU-1 are the same unit
+            continue
         p["m"] = markers(db.jl(r["tags"]))
         out.append(p)
     return out
@@ -316,7 +311,6 @@ def check_short_cycling(ctx: Context, points: list[dict]) -> tuple[list[dict], i
     findings: list[dict] = []
     checked = 0
     limit = float(ctx.s["max_starts_per_hour"])
-    hours = (ctx.end - ctx.start) / 3600.0
     for p in points:
         if not (_is_binary(p) and "run" in p["m"] and p["m"] & {"sensor", "cmd"}):
             continue
@@ -333,8 +327,14 @@ def check_short_cycling(ctx: Context, points: list[dict]) -> tuple[list[dict], i
                 starts.append(t)
             if v is not None:
                 prev = v
-        if len(starts) < 3 or hours <= 0:
+        if len(starts) < 3:
             continue
+        # per hour of data, not of window: a poller or history that covers half the window must not halve the rate
+        times = [t for t, v in ser.rows if v is not None] + [ctx.end]
+        covered = sum(min(b, ctx.end, a + ser.stale_s) - max(a, ctx.start) for a, b in itertools.pairwise(times)
+                      if min(b, ctx.end, a + ser.stale_s) > max(a, ctx.start))
+        # at least an hour (or the whole window, if shorter), so a few minutes of data cannot make a high rate
+        hours = max(min(1.0, (ctx.end - ctx.start) / 3600.0), covered / 3600.0)
         rate = len(starts) / hours
         # the busiest single hour counts too, so an hour of hard cycling is not averaged away over a long window
         peak = max(bisect.bisect_left(starts, t + 3600) - i for i, t in enumerate(starts))
@@ -483,6 +483,9 @@ def run(conn: sqlite3.Connection, settings: dict, start_ts: float, end_ts: float
     if ctx.no_data:
         n = len(ctx.no_data)
         notes.append(f"{n} point{'s' if n != 1 else ''} had no data in the window and {'were' if n != 1 else 'was'} skipped.")
+    if ctx.from_station:
+        n = len(ctx.from_station)
+        notes.append(f"{n} point{'s' if n != 1 else ''} used the station's own history where the poller has no samples.")
     return result
 
 

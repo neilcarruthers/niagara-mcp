@@ -31,6 +31,7 @@ jobs:
           python tests/test_paths.py
           python tests/test_stations_schedules.py
           python tests/test_fdd.py
+          python tests/test_pointhistory.py
           python tests/test_cx.py
           python tests/test_energy.py
           python tests/test_s223.py
@@ -39,6 +40,20 @@ jobs:
           python tests/test_real_apdus.py
           python tests/test_fox.py
           python tests/test_seqinfer.py
+
+  virtual-jace-windows:
+    runs-on: windows-latest
+    needs: checks
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -e .
+      - name: Virtual JACE on Windows
+        run: python tests/e2e_vjace.py
+        timeout-minutes: 10
 
   simulator:
     runs-on: ubuntu-latest
@@ -58,6 +73,9 @@ jobs:
         timeout-minutes: 10
       - name: Niagara 4 export profile (identity, multistate, denied write, slot-path names, licence off)
         run: python tests/e2e_niagara.py
+        timeout-minutes: 10
+      - name: Virtual JACE (field controllers, routed trunks, faults)
+        run: python tests/e2e_vjace.py
         timeout-minutes: 10
       - name: Vendor bolt-ons and field tools against a simulated ECLYPSE
         run: python tests/e2e_vendors.py
